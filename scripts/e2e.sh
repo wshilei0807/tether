@@ -59,6 +59,7 @@ HIVE_JWT_SECRET="e2e-secret-not-for-production" \
 HIVE_DATABASE_URL="$DB_URL" \
 HIVE_DB_POOL=4 \
 HIVE_OPEN_REGISTRATION=true \
+HIVE_TRUST_PROXY=true \
 RUST_LOG=info \
   ./target/debug/hive-server >"$WORK/server.log" 2>&1 &
 PIDS+=($!)
@@ -74,6 +75,7 @@ HIVE_JWT_SECRET="e2e-secret-not-for-production" \
 HIVE_DATABASE_URL="$DB_URL" \
 HIVE_DB_POOL=4 \
 HIVE_OPEN_REGISTRATION=true \
+HIVE_TRUST_PROXY=true \
 RUST_LOG=info \
   ./target/debug/hive-server >"$WORK/server2.log" 2>&1 &
 PIDS+=($!)
@@ -86,6 +88,47 @@ reg=$(curl -fsS -m 60 -X POST "$API/api/v1/auth/register" -H 'content-type: appl
 TOKEN=$(printf '%s' "$reg" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
 ACCOUNT=$(printf '%s' "$reg" | python3 -c 'import sys,json;print(json.load(sys.stdin)["account"]["id"])')
 log "registered $email"
+
+# Login throttle: a wrong password must be rejected, and three of them must ban the source. The
+# e2e server runs with HIVE_TRUST_PROXY=true so this block can present a distinct `X-Forwarded-For`
+# and avoid banning loopback, which the rest of the script logs in from.
+log "login throttle: three failures ban the source"
+# A fresh source per run: the throttle table lives in Postgres and survives between runs, so a fixed
+# address would arrive already banned on the second run.
+BAD_IP="198.18.$((RANDOM % 200)).$((RANDOM % 250 + 2))"
+OTHER_IP="198.19.$((RANDOM % 200)).$((RANDOM % 250 + 2))"
+TYPO_IP="198.20.$((RANDOM % 200)).$((RANDOM % 250 + 2))"
+for i in 1 2 3; do
+  code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/auth/login" \
+    -H 'content-type: application/json' -H "x-forwarded-for: $BAD_IP" \
+    -d "{\"email\":\"$email\",\"password\":\"wrong-password-$i\"}")
+  [ "$code" = "401" ] || fail "failed login $i should be 401, got $code"
+done
+code=$(curl -sS -m 30 -o /dev/null -D "$WORK/banned.hdr" -w '%{http_code}' \
+  -X POST "$API/api/v1/auth/login" -H 'content-type: application/json' \
+  -H "x-forwarded-for: $BAD_IP" \
+  -d "{\"email\":\"$email\",\"password\":\"hunter2hunter2\"}")
+[ "$code" = "429" ] || fail "the correct password must still be refused while banned, got $code"
+grep -qi '^retry-after:' "$WORK/banned.hdr" || fail "a 429 from the throttle must carry Retry-After"
+# A different source is unaffected, which is what makes the ban per-source rather than global.
+code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/auth/login" \
+  -H 'content-type: application/json' -H "x-forwarded-for: $OTHER_IP" \
+  -d "{\"email\":\"$email\",\"password\":\"hunter2hunter2\"}")
+[ "$code" = "200" ] || fail "another source should still be able to log in, got $code"
+# A successful login clears the counter, so two typos then a success must not ban the source.
+for i in 1 2; do
+  curl -sS -m 30 -o /dev/null -X POST "$API/api/v1/auth/login" \
+    -H 'content-type: application/json' -H "x-forwarded-for: $TYPO_IP" \
+    -d "{\"email\":\"$email\",\"password\":\"typo-$i\"}"
+done
+code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/auth/login" \
+  -H 'content-type: application/json' -H "x-forwarded-for: $TYPO_IP" \
+  -d "{\"email\":\"$email\",\"password\":\"hunter2hunter2\"}")
+[ "$code" = "200" ] || fail "a success after two typos must be accepted, got $code"
+code=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -X POST "$API/api/v1/auth/login" \
+  -H 'content-type: application/json' -H "x-forwarded-for: $TYPO_IP" \
+  -d "{\"email\":\"$email\",\"password\":\"typo-3\"}")
+[ "$code" = "401" ] || fail "the counter must restart after a success, got $code"
 
 node=$(curl -fsS -m 60 -X POST "$API/api/v1/nodes" -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' -d '{"name":"e2e-node","markup_micro":0}')

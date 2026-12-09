@@ -15,10 +15,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod api;
 mod auth;
 mod billing;
+mod client_ip;
 mod config;
 mod db;
 mod error;
 mod hub;
+mod login_throttle;
 mod notify;
 mod relay;
 mod sessions;
@@ -114,10 +116,13 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot bind {}", cfg.http_addr))?;
     tracing::info!(addr = %cfg.http_addr, "http api listening");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("http server failed")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("http server failed")?;
     tracing::info!("shutting down");
     Ok(())
 }
@@ -145,6 +150,12 @@ async fn background_maintenance(state: AppState) {
         )
         .execute(&state.pool)
         .await;
+        // Expired throttle rows would otherwise accumulate for every address that ever mistyped.
+        if let Err(e) =
+            login_throttle::sweep(&state, state.cfg.login_throttle.window.num_seconds()).await
+        {
+            tracing::warn!(error = %e, "login throttle sweep failed");
+        }
         state.hub.sweep_relay(Duration::from_secs(30));
     }
 }

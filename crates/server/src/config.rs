@@ -36,6 +36,12 @@ pub struct Config {
     /// Shared secret a payment provider presents on the top-up webhook. When unset, the webhook
     /// path is closed and only administrators can credit an account.
     pub payment_secret: Option<String>,
+    /// Whether `X-Forwarded-For` / `X-Real-IP` may be believed. Only enable this when every
+    /// request necessarily passes through a proxy that overwrites them; otherwise a client can
+    /// forge its own address and dodge the login throttle.
+    pub trust_proxy: bool,
+    /// Failed-login throttle.
+    pub login_throttle: crate::login_throttle::Policy,
 }
 
 impl Config {
@@ -64,6 +70,10 @@ impl Config {
                 .unwrap_or_default(),
             relay_enabled: parse("HIVE_RELAY_ENABLED", "true")? != "false",
             payment_secret: env("HIVE_PAYMENT_SECRET"),
+            // Off by default: a header is only believable when the deployment guarantees a proxy
+            // in front of every request, and the safe failure mode is "use the socket peer".
+            trust_proxy: parse("HIVE_TRUST_PROXY", "false")? != "false",
+            login_throttle: crate::login_throttle::Policy::from_env(),
         })
     }
 }

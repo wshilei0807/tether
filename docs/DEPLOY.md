@@ -38,6 +38,10 @@ Useful optional ones:
 | `HIVE_RELAY_ENABLED` | `true` | Set `false` to forbid the relay path entirely (direct-only). |
 | `HIVE_CORS_ORIGINS` | empty | Comma separated origins, for a browser dashboard. Empty allows any origin. |
 | `HIVE_PAYMENT_SECRET` | unset | Secret a payment provider presents as `x-hive-payment-secret` on `POST /api/v1/billing/topup`. When unset, that path is closed and only administrators can credit an account. |
+| `HIVE_TRUST_PROXY` | `false` | Believe `X-Forwarded-For` / `X-Real-IP` when deciding a request's source address. Set it to `true` when every request passes through the bundled nginx (or any proxy that appends the address); leave it off when the API is directly reachable, otherwise a client can forge its address. |
+| `HIVE_LOGIN_MAX_FAILURES` | `3` | Failed sign-ins from one source inside the window before that source is banned. |
+| `HIVE_LOGIN_WINDOW_SECONDS` | `900` | How long a failure keeps counting. An occasional typo days apart never accumulates into a ban. |
+| `HIVE_LOGIN_BAN_SECONDS` | `86400` | Ban length, counted from the failure that tripped it. |
 | `HIVE_DB_POOL` | `16` | Postgres connections per replica. Keep `replicas × HIVE_DB_POOL` below `max_connections`. |
 | `HIVE_SESSION_TTL` | `900` | Default session lifetime in seconds, used when a node does not override it. |
 
@@ -45,6 +49,28 @@ Health probes:
 
 * `GET /healthz` – process is up. Never touches the database.
 * `GET /readyz`  – database reachable; returns attached node count.
+
+### Sign-in throttling
+
+Failed logins are counted per source address in Postgres (`login_throttle`), so the limit is shared
+by every replica and survives a restart. After `HIVE_LOGIN_MAX_FAILURES` failures inside
+`HIVE_LOGIN_WINDOW_SECONDS` the source is banned for `HIVE_LOGIN_BAN_SECONDS`; the endpoint then
+answers `429` with a `Retry-After` header, checked *before* the password is verified so a banned
+source cannot keep using it as an oracle. A successful sign-in clears the counter, and a correct
+password for a suspended account still counts as a success.
+
+IPv6 sources are grouped by /64, so rotating through one allocation does not buy a fresh counter.
+Expired rows are swept every 30 seconds.
+
+To lift a ban by hand (the documented escape hatch when an operator locks themselves out):
+
+```bash
+docker compose exec postgres psql -U hive -d hive -c "DELETE FROM login_throttle WHERE ip = '203.0.113.9'"
+```
+
+Set `HIVE_TRUST_PROXY=true` only when a proxy that appends the address sits in front of every
+request (the bundled nginx does). With it off, the socket peer is used and a forged header is
+ignored.
 
 ## 2. High availability
 

@@ -1,6 +1,7 @@
 //! Accounts, API keys and the auth endpoints.
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,9 @@ use crate::auth::{
     generate_api_key, hash_api_key, hash_password, issue_token, verify_password, AuthAccount,
     Bearer,
 };
+use crate::client_ip;
 use crate::error::{ApiError, ApiResult};
+use crate::login_throttle;
 use crate::state::AppState;
 
 /// One row of [`me`]'s query.
@@ -25,6 +28,10 @@ type AccountRow = (
     String,
     chrono::DateTime<chrono::Utc>,
 );
+
+/// The columns [`login`] needs, in one tuple so a wrong password can be rejected without ever
+/// loading the hash into a different code path.
+type LoginRow = (Uuid, String, String, String, String, i64, i64, String);
 
 /// One row of [`list_keys`]' query.
 type ApiKeyRow = (
@@ -152,24 +159,52 @@ pub struct LoginReq {
     pub password: String,
 }
 
+/// A successful login is the only thing that clears a source's failure count, so the counters
+/// cannot be used to lock a known user out of their own account from a different address.
+///
+/// Order matters: the ban is checked *before* the password is verified, so a banned source cannot
+/// use this endpoint as a password oracle, and the "email or password is incorrect" message is
+/// identical whether the account exists or the password was wrong.
 pub async fn login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<Json<AuthResp>> {
+    let source = client_ip::throttle_key(client_ip::client_ip(
+        &headers,
+        Some(peer),
+        state.cfg.trust_proxy,
+    ));
+    if let Some(until) = login_throttle::banned_until(&state, &source).await? {
+        return Err(login_throttle::banned_error(until));
+    }
+
     let email = req.email.trim().to_lowercase();
-    let row: Option<(Uuid, String, String, String, String, i64, i64)> = sqlx::query_as(
-        "SELECT id, email, display_name, password_hash, role, balance_micro, credit_limit_micro
+    let row: Option<LoginRow> = sqlx::query_as(
+        "SELECT id, email, display_name, password_hash, role, balance_micro, credit_limit_micro,
+                status
          FROM accounts WHERE email_lower = $1",
     )
     .bind(&email)
     .fetch_optional(&state.pool)
     .await?;
 
-    let (id, email, display, hash, role, balance, limit) =
-        row.ok_or_else(|| ApiError::unauthorized("email or password is incorrect"))?;
+    let Some((id, email, display, hash, role, balance, limit, status)) = row else {
+        login_throttle::record_failure(&state, &source, &state.cfg.login_throttle).await?;
+        return Err(ApiError::unauthorized("email or password is incorrect"));
+    };
     if !verify_password(&req.password, &hash) {
+        login_throttle::record_failure(&state, &source, &state.cfg.login_throttle).await?;
         return Err(ApiError::unauthorized("email or password is incorrect"));
     }
+    // A correct password for a suspended account is still a successful authentication: clearing the
+    // counter here keeps a suspended user from being banned for trying to get back in.
+    login_throttle::clear(&state, &source).await?;
+    if status != "active" {
+        return Err(ApiError::forbidden("account is suspended"));
+    }
+
     let (token, expires_at) = issue_token(&state, id, &role)?;
     Ok(Json(AuthResp {
         token,
