@@ -1,0 +1,22 @@
+[package]
+name = "hive-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wire protocol, session tickets and QUIC helpers shared by the Hive server, node agent and client"
+
+[dependencies]
+bytes.workspace = true
+hex.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["io-util", "sync", "net", "rt", "time"] }
+
+[lib]
+name = "hive_proto"
+path = "src/lib.rs"

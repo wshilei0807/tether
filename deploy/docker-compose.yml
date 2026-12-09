@@ -1,0 +1,136 @@
+name: hive
+
+# High availability layout:
+#
+#   nginx (TLS + LB)  ->  server-1, server-2, ... (stateless replicas)
+#                          |
+#                          +--> postgres (primary)  + optional read replica
+#
+# Scale the control plane with `docker compose up -d --scale server=4`. Every replica is
+# interchangeable: sessions live in Postgres, tickets fan out over LISTEN/NOTIFY, and the relay
+# pairs connections through a shared table-free rendezvous per replica plus a NOTIFY assist.
+#
+# The QUIC relay port is published on the host (UDP). If you run more than one replica, put an L4
+# UDP load balancer in front of it (or run a dedicated relay replica, see docs/DEPLOY.md).
+
+x-server-env: &server-env
+  HIVE_DATABASE_URL: postgres://hive:${POSTGRES_PASSWORD:-hive}@postgres:5432/hive
+  HIVE_JWT_SECRET: ${HIVE_JWT_SECRET:?set HIVE_JWT_SECRET in .env}
+  HIVE_HTTP_ADDR: 0.0.0.0:8080
+  HIVE_RELAY_ADDR: 0.0.0.0:4433
+  HIVE_RELAY_PUBLIC: ${HIVE_RELAY_PUBLIC:-relay.example.com:4433}
+  HIVE_DB_POOL: "16"
+  HIVE_OPEN_REGISTRATION: ${HIVE_OPEN_REGISTRATION:-true}
+  HIVE_SIGNUP_CREDIT_MICRO: ${HIVE_SIGNUP_CREDIT_MICRO:-5000000}
+  HIVE_SESSION_TTL: "900"
+  HIVE_RELAY_ENABLED: "true"
+  HIVE_CORS_ORIGINS: ${HIVE_CORS_ORIGINS:-}
+  HIVE_ADMIN_EMAIL: ${HIVE_ADMIN_EMAIL:-}
+  RUST_LOG: ${RUST_LOG:-info,hive=info}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hive}
+      POSTGRES_DB: hive
+      # Tuned for a small deployment; raise shared_buffers on a real box.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - synchronous_commit=local
+      - -c
+      - wal_level=replica
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d hive"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Not published: only the control plane needs it.
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: hive-server:latest
+    restart: unless-stopped
+    environment: *server-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # The relay port is not published per replica; see relay below.
+    expose:
+      - "8080"
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+        delay: 2s
+        max_attempts: 10
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 3s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # A dedicated relay replica so the UDP data path is not tied to the HTTP replicas. Peers connect
+  # here only when direct and reverse punch both failed.
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: hive-server:latest
+    restart: unless-stopped
+    environment:
+      <<: *server-env
+      HIVE_RELAY_ENABLED: "true"
+    ports:
+      - "4433:4433/udp"
+      - "18081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  nginx:
+    image: nginx:1.25-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+      - "8443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - server
+
+volumes:
+  pgdata:

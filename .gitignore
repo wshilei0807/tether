@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+.env
+deploy/certs/
+*.pem
+*.key

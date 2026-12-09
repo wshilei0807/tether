@@ -1,0 +1,49 @@
+//! `veil` – the consuming client (product name: Veil; the platform is Hive).
+//!
+//! Three jobs:
+//!
+//! 1. **Always-on.** `veild` supervises a gateway child and restarts it if it dies, so the private
+//!    line survives a crash, an OOM kill or a reboot. Leaving the line requires an explicit,
+//!    re-confirmed quit; see [`daemon`].
+//! 2. **Gateway.** A local HTTP server that speaks the Anthropic Messages API and the OpenAI Chat
+//!    Completions API. Any tool that accepts a base URL can point at it: Claude Code, Cursor, an SDK,
+//!    curl. It needs no credentials of its own.
+//! 3. **Transport.** For each request it obtains a session from the control plane and carries the
+//!    exchange to the sharing node: direct QUIC first, reverse punch second, control-plane relay
+//!    last. The payload is sealed end to end, so the relay only sees ciphertext.
+//!
+//! A fourth, smaller job is compatibility: [`versions`] decides which Claude Code versions this
+//! build is willing to serve, so a client auto-update never silently breaks the line.
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+mod brand;
+mod cli;
+mod config;
+mod daemon;
+mod diagnostics;
+mod domains;
+mod gateway;
+mod guard;
+mod health;
+mod link;
+mod session;
+mod store;
+mod tray;
+mod versions;
+
+use anyhow::Result;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,veil=debug")),
+        )
+        .with_target(false)
+        .init();
+
+    cli::run().await
+}

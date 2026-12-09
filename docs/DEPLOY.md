@@ -1,0 +1,211 @@
+# Deploying Hive
+
+Three moving parts, each independently scalable:
+
+| Component | Binary | Role |
+| --- | --- | --- |
+| Control plane | `hive-server` | Accounts, billing, node registry, session minting, QUIC relay |
+| Sharing agent | `hived` | Runs on the machine that owns a Claude/GPT credential |
+| Consumer client | `veil` | Always-on local Anthropic/OpenAI-compatible gateway on the user's machine |
+
+The control plane is **stateless**. Everything that matters lives in Postgres, so replicas are
+interchangeable and can be added or removed at any time.
+
+## 1. Bring up the control plane
+
+```bash
+cd deploy
+cp .env.example .env        # then edit the two required values
+docker compose up -d --build
+docker compose up -d --scale server=3   # optional: more API replicas
+```
+
+Required environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `HIVE_JWT_SECRET` | HMAC key for bearer tokens. **Identical on every replica.** Generate with `openssl rand -hex 32`. |
+| `POSTGRES_PASSWORD` | Database password. |
+
+Useful optional ones:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HIVE_ADMIN_EMAIL` | – | The account registered with this email becomes `admin`. This is how you bootstrap the first operator; no SQL needed. |
+| `HIVE_OPEN_REGISTRATION` | `true` | Set `false` for an invite-only deployment. |
+| `HIVE_SIGNUP_CREDIT_MICRO` | `5000000` | Welcome credit, in micro-credits (5 credits). |
+| `HIVE_RELAY_PUBLIC` | `relay.example.com:4433` | Public `host:port` of the QUIC relay, handed to peers. |
+| `HIVE_RELAY_ENABLED` | `true` | Set `false` to forbid the relay path entirely (direct-only). |
+| `HIVE_CORS_ORIGINS` | empty | Comma separated origins, for a browser dashboard. Empty allows any origin. |
+| `HIVE_PAYMENT_SECRET` | unset | Secret a payment provider presents as `x-hive-payment-secret` on `POST /api/v1/billing/topup`. When unset, that path is closed and only administrators can credit an account. |
+| `HIVE_DB_POOL` | `16` | Postgres connections per replica. Keep `replicas × HIVE_DB_POOL` below `max_connections`. |
+| `HIVE_SESSION_TTL` | `900` | Default session lifetime in seconds, used when a node does not override it. |
+
+Health probes:
+
+* `GET /healthz` – process is up. Never touches the database.
+* `GET /readyz`  – database reachable; returns attached node count.
+
+## 2. High availability
+
+The compose file runs two API replicas behind nginx, plus a dedicated relay replica.
+
+* **API replicas** share nothing in memory. Sessions, balances and node state are in Postgres.
+* **Session tickets** are minted by whichever replica handles the request and delivered to the
+  node even if the node's WebSocket is on a *different* replica, via Postgres `LISTEN`/`NOTIFY`
+  on the `hive_events` channel. `scripts/e2e.sh` exercises exactly this: the node attaches to
+  replica A, the consumer is pointed at replica B, and a full request must still succeed.
+* **WebSockets** are long lived and pinned by the load balancer. If a replica dies, its nodes and
+  clients reconnect to a healthy one; nothing but the in-flight socket is lost.
+* **Postgres** is the single point of failure. For a real deployment use a managed instance or a
+  streaming replica with automated failover; `HIVE_DATABASE_URL` can point at a failover endpoint.
+
+Scale the API tier with `docker compose up -d --scale server=N`. Keep exactly one relay replica per
+public UDP address, or put an L4 UDP load balancer in front of several.
+
+### Tuning
+
+`HIVE_DB_POOL` (default 16) is the per-replica connection ceiling. Keep
+`replicas × HIVE_DB_POOL` below Postgres `max_connections` (200 in the shipped config), leaving
+headroom for migrations and operators.
+
+### Client-side timeouts
+
+The consumer never waits on a peer without a deadline, so a wedged tunnel becomes a retry or a
+clear error rather than a hung request. All three are environment variables on the client:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HIVE_DIRECT_TIMEOUT_MS` | `2500` | How long a direct QUIC connect may take before the next path in the ladder is tried. |
+| `HIVE_HANDSHAKE_TIMEOUT_SECS` | `10` | Deadline for the session greeting on any path. A timeout falls through to the next path. |
+| `HIVE_RESPONSE_HEAD_TIMEOUT_SECS` | `300` | Ceiling on waiting for the response head; generous because a non-streaming completion can legitimately be slow. |
+
+## 3. Register a sharing node
+
+The owner logs in, then creates a node. The token is shown once.
+
+```bash
+veil login --server https://hive.example.com --email owner@example.com --password '...'
+# create the node record (dashboard or API)
+curl -X POST https://hive.example.com/api/v1/nodes \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"office-mac","share_mode":"open","markup_micro":0}'
+```
+
+Then on the machine that owns the credential, write `/etc/hive/node.toml`:
+
+```toml
+server = "https://hive.example.com"
+node_id = "nd_xxxxxxxxxxxx"
+token   = "<node_token from the create response>"
+listen_port = 4433
+public_endpoints = ["203.0.113.7:4433"]   # optional; discovered via STUN otherwise
+heartbeat_secs = 10
+
+# Share an official API key.
+[[providers]]
+id = "anthropic"
+models = ["claude-sonnet-4-5", "claude-opus-4-1"]
+auth_header = "x-api-key"
+[providers.upstream]
+kind = "http"
+base_url = "https://api.anthropic.com"
+api_key = "sk-ant-..."
+
+# Share a *subscription* by driving the official CLI, which owns the OAuth token.
+[[providers]]
+id = "anthropic"
+models = ["claude-sonnet-4-5"]
+[providers.upstream]
+kind = "cli"
+command = "claude"
+args = ["-p", "--model", "{model}"]
+```
+
+Run it:
+
+```bash
+hived --config /etc/hive/node.toml        # systemd unit in deploy/hived.service
+```
+
+The node advertises its public UDP endpoints on every heartbeat. Consumers reach it directly when
+possible; otherwise the reverse punch or the relay is used.
+
+## 4. Consume a shared model
+
+The client product is **Veil** (`veil`), and it is always on: `veild` supervises the gateway, restarts
+it after a crash, and reinstalls the egress guard. You do not start it per session.
+
+```bash
+veil login --server https://hive.example.com
+veil nodes                 # see who is online
+veil use nd_xxxxxxxxxxxx   # optional pin
+veil daemon install        # autostart + start now (systemd --user / LaunchAgent / HKCU Run)
+veil daemon status
+veil daemon logs           # tail the supervisor log
+```
+
+Point any tool at it:
+
+```bash
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
+OPENAI_BASE_URL=http://127.0.0.1:8787/v1 codex
+```
+
+`veil probe` prints which path a request would take (direct, reverse or relay) without sending one.
+
+### Leaving the line
+
+The client is designed not to be left by accident. `veil daemon stop` and `Ctrl-C` on the
+supervisor both print the risk and require the word `quit` typed out; the acknowledgement is
+recorded in the state directory. `--force` (or a service-manager SIGTERM with no terminal) skips the
+prompt for scripts. If you quit and a provider account is restricted afterwards, that is the
+consequence of leaving the line, not something Veil can undo.
+
+### Claude Code versions
+
+Provider client binaries change their request shape between releases, so the gateway carries an
+explicit policy rather than breaking silently on an auto-update:
+
+```bash
+veil claude status                 # what is accepted, held, blocked
+veil claude hold 2.1.3             # mark 2.1.3 as tested (stops the "hold the update" warning)
+veil claude block 2.0.12 --reason "dropped the system field"
+veil claude unblock 2.0.12
+veil claude pin 2023-06-01         # rewrite anthropic-version for old clients
+veil claude off                    # pass every version through (debugging only)
+```
+
+Versions above the tested ceiling are allowed but reported as *held*: the log tells you to hold the
+update until Veil catches up. Versions below the minimum or explicitly blocked are refused with an
+explanation, which is clearer than a tunnel error. The policy lives in the client state file, so it
+survives upgrades.
+
+
+## 5. Billing
+
+* Prices live in the `prices` table (micro-credits per million tokens) with per-provider fallbacks
+  in `price_defaults`. Edit rows to change pricing; no redeploy needed.
+* Every request produces exactly one `ledger` row keyed by `request_id`, so a node may retry a
+  usage report without double billing.
+* `accounts.balance_micro` is the denormalised balance and is updated in the same statement pair as
+  the ledger insert. The ledger is the source of truth for auditing.
+* A node owner can set `markup_micro` (credits per million tokens). The markup is charged to the
+  consumer and credited to the owner as a `share_income` ledger entry.
+* Top-ups: `POST /api/v1/billing/topup` with `{"amount": 10, "reference": "invoice-123"}`. Only an
+  administrator, or a payment webhook presenting the configured `HIVE_PAYMENT_SECRET`, may credit an
+  account; an ordinary user cannot mint credit. The `reference` is the provider's idempotency key,
+  scoped per account, so a retried webhook credits once.
+
+## 6. Operational notes
+
+* Logs are JSON on stdout (`RUST_LOG` controls verbosity). Ship them with your usual collector.
+* `sessions` rows are deleted by a background task on every replica once they expired more than a
+  day ago (the extra day keeps recent history queryable). The delete is idempotent, so running it on
+  N replicas is safe.
+* Node tokens and API keys are stored as SHA-256 digests. Each node has its own token, minted when
+  the node is created; there is no global node secret. Rotate a node token with
+  `POST /api/v1/nodes/{id}/rotate`; the old one stops working immediately and the live agent is
+  kicked so it has to reconnect with the new one.
+* `POST /api/v1/admin/accounts/{id}/suspend` revokes all of that account's live sessions and blocks
+  new ones.

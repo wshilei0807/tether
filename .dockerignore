@@ -1,0 +1,13 @@
+# Build context is the repository root. Keep the transfer small and keep host build artefacts out of
+# the image, so a local `cargo build` cannot poison a container build.
+target/
+**/target/
+.git/
+.github/
+deploy/certs/
+*.pem
+*.key
+.env
+docs/
+scripts/
+**/*.rs.bk
