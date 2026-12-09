@@ -113,9 +113,10 @@ consumer gateway on isolated ports, with `scripts/fake_upstream.py` standing in 
 exercises gateway → session ticket → QUIC → node → upstream, asserts billing was recorded, and
 asserts the gateway fails closed when the line is switched off. It also asserts that the consumer's
 network identity does not reach the upstream, that a newer client version is held rather than
-broken, and that a `veil claude block` takes effect without a gateway restart. The node attaches to
-one replica while the consumer talks to the other, so the Postgres `LISTEN`/`NOTIFY` ticket path is
-covered too.
+broken, and that a `veil claude block` takes effect without a gateway restart. A second gateway is
+forced onto the relay (`HIVE_FORCE_RELAY=1`) and must carry both a normal and a streaming request,
+so the fallback data path is covered rather than assumed. The node attaches to one replica while the
+consumer talks to the other, so the Postgres `LISTEN`/`NOTIFY` ticket path is covered too.
 
 It expects a Postgres at `postgres://hive:hive@127.0.0.1:55432/hive`; override with `DB_URL`. A
 one-liner that satisfies it:

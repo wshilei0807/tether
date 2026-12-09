@@ -70,20 +70,16 @@ services:
     # The relay port is not published per replica; see relay below.
     expose:
       - "8080"
+    # `replicas` is honoured by modern Docker Compose. `update_config` and `restart_policy` are
+    # Swarm-only: the former is ignored (and warns), and the latter silently *overrode* the
+    # `restart: unless-stopped` above, so an exited replica stayed down. Scale with
+    # `docker compose up -d --scale server=N`.
     deploy:
       replicas: 2
       resources:
         limits:
           cpus: "1.0"
           memory: 256M
-      restart_policy:
-        condition: on-failure
-        delay: 2s
-        max_attempts: 10
-      update_config:
-        order: start-first
-        parallelism: 1
-        delay: 3s
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 10s

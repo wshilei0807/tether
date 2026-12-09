@@ -63,6 +63,9 @@ The compose file runs two API replicas behind nginx, plus a dedicated relay repl
 Scale the API tier with `docker compose up -d --scale server=N`. Keep exactly one relay replica per
 public UDP address, or put an L4 UDP load balancer in front of several.
 
+The compose file's `deploy.replicas` is honoured by Docker Compose (verified with Compose v5), so
+`docker compose up -d` starts two API replicas without extra flags. `--scale` still overrides it.
+
 ### Tuning
 
 `HIVE_DB_POOL` (default 16) is the per-replica connection ceiling. Keep

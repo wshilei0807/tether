@@ -15,6 +15,8 @@ API2_PORT=${API2_PORT:-18912}
 RELAY_PORT=${RELAY_PORT:-14910}
 NODE_PORT=${NODE_PORT:-15910}
 GW_PORT=${GW_PORT:-18911}
+# A second consumer gateway forced onto the relay, so the fallback data path is exercised too.
+RELAY_GW_PORT=${RELAY_GW_PORT:-18913}
 UPSTREAM_PORT=${UPSTREAM_PORT:-19910}
 DB_URL=${DB_URL:-postgres://hive:hive@127.0.0.1:55432/hive}
 KEEP=${1:-}
@@ -194,6 +196,54 @@ log "requests reuse the direct path"
 last_path=$(curl -fsS -m 30 "http://127.0.0.1:$GW_PORT/status" |
   python3 -c 'import sys,json;print(json.load(sys.stdin)["last_path"])')
 [ "$last_path" = "direct" ] || fail "expected direct path for requests, got $last_path"
+
+# The relay is the last-resort data path, and a fallback that has never been run is not a fallback.
+# A second gateway on its own port is forced past direct and reverse so the real relay data path —
+# including streaming — is carried end to end, and the line reports `degraded` rather than `primary`.
+log "the relay fallback carries traffic when direct and reverse are unavailable"
+cat >"$WORK/client-relay.toml" <<EOF
+server = "$API2"
+token = "$TOKEN"
+account = "$ACCOUNT"
+email = "$email"
+port = $RELAY_GW_PORT
+EOF
+chmod 600 "$WORK/client-relay.toml"
+
+VEIL_CLIENT_STATE="$WORK/client-relay.toml" \
+HIVE_GUARD=off \
+HIVE_FORCE_RELAY=1 \
+HIVE_HEALTH_INTERVAL_SECS=5 \
+RUST_LOG=info,veil=debug \
+  ./target/debug/veil serve >"$WORK/client-relay.log" 2>&1 &
+PIDS+=($!)
+wait_http "http://127.0.0.1:$RELAY_GW_PORT/health" "relay gateway"
+
+for _ in $(seq 1 100); do
+  rstate=$(curl -fsS -m 30 "http://127.0.0.1:$RELAY_GW_PORT/link" |
+    python3 -c 'import sys,json;print(json.load(sys.stdin)["state"])')
+  [ "$rstate" = "healthy" ] && break
+  sleep 0.2
+done
+[ "$rstate" = "healthy" ] || fail "relay link never became healthy (see $WORK/client-relay.log)"
+
+rline=$(curl -fsS -m 30 "http://127.0.0.1:$RELAY_GW_PORT/link" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["line"])')
+[ "$rline" = "degraded" ] || fail "a relayed line must report degraded, got $rline"
+
+resp=$(curl -fsS -m 60 -X POST "http://127.0.0.1:$RELAY_GW_PORT/v1/messages" \
+  -H 'content-type: application/json' \
+  -d '{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}')
+printf '%s' "$resp" | grep -q "Hello from the shared node" || fail "relay body: $resp"
+
+rpath=$(curl -fsS -m 30 "http://127.0.0.1:$RELAY_GW_PORT/status" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["last_path"])')
+[ "$rpath" = "relay" ] || fail "expected the request to travel over the relay, got $rpath"
+
+stream=$(curl -fsS -m 60 -N -X POST "http://127.0.0.1:$RELAY_GW_PORT/v1/messages" \
+  -H 'content-type: application/json' \
+  -d '{"model":"claude-sonnet-4-5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}')
+printf '%s' "$stream" | grep -q "text_delta" || fail "relay stream had no deltas"
 
 log "the consumer's ticket came from the other replica"
 # Which replica holds the node's control socket, and which one the client talks to.
