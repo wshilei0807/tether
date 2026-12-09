@@ -110,7 +110,7 @@ pub async fn create_node(
         "node": { "id": id, "name": name, "share_mode": share_mode },
         // Only shown once: the agent needs it to authenticate its control channel.
         "node_token": token,
-        "usage": format!("hived --server {} --node {} --token {}",
+        "usage": format!("tetherd --server {} --node {} --token {}",
             "https://<your-server>", id, token),
     })))
 }

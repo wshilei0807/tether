@@ -1,4 +1,4 @@
-//! Hive control plane.
+//! Tether control plane.
 //!
 //! One binary, three listeners:
 //!
@@ -44,7 +44,8 @@ use crate::state::AppState;
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,hive=debug")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,tether=debug")),
         )
         .json()
         .init();
@@ -54,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         http = %cfg.http_addr,
         relay = %cfg.relay_addr,
         relay_public = %cfg.relay_public,
-        "starting hive control plane"
+        "starting tether control plane"
     );
 
     let pool = db::connect(&cfg.database_url, cfg.db_pool).await?;
@@ -129,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn index() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
-        "service": "hive",
+        "service": "tether",
         "version": env!("CARGO_PKG_VERSION"),
         "docs": "/api/v1/auth/register",
         "health": "/healthz",

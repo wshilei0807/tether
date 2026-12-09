@@ -7,11 +7,11 @@
 //! 2. **DNS** – does the system resolver agree with a trusted resolver? A disagreement on a
 //!    provider host is the signature of DNS pollution or a hijacking local resolver.
 //! 3. **Interference** – is another VPN's TUN device the default route, or is a system proxy set?
-//!    Either can silently take the traffic away from Hive.
+//!    Either can silently take the traffic away from Tether.
 //!
 //! Everything here is a probe: no firewall changes, no DNS changes, no routing changes. Each
 //! network probe carries a hard timeout and returns a structured error instead of panicking, so
-//! `veil doctor` always prints a full report even on a broken network.
+//! `tether doctor` always prints a full report even on a broken network.
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -21,12 +21,12 @@ use serde::Serialize;
 use crate::domains;
 
 /// Timeout applied to every network probe. Long enough for a slow mobile link, short enough that
-/// `veil doctor` stays interactive.
+/// `tether doctor` stays interactive.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// User agent for our own probes. Identifies Veil so provider-side rate limits and logs can tell a
+/// User agent for our own probes. Identifies Tether so provider-side rate limits and logs can tell a
 /// health check from a real client.
-pub const PROBE_USER_AGENT: &str = "Veil-Line-Check/1";
+pub const PROBE_USER_AGENT: &str = "Tether-Line-Check/1";
 
 /// Default trusted resolver used by the DNS comparison. Cloudflare's DoH JSON endpoint is used
 /// rather than raw UDP/53 because it works from behind networks that block plain DNS.
@@ -81,7 +81,7 @@ pub struct InterferenceReport {
     pub conclusion: String,
 }
 
-/// What `veil doctor` prints as a whole.
+/// What `tether doctor` prints as a whole.
 #[derive(Debug, Clone, Serialize)]
 pub struct Diagnostics {
     pub egress: EgressReport,
@@ -92,7 +92,7 @@ pub struct Diagnostics {
 /// Ask a public "what is my IP" service. Tries the configured endpoint first, then the built-in
 /// list, so a single blocked service does not fail the whole check.
 pub async fn check_egress_ip() -> EgressReport {
-    let custom = std::env::var("HIVE_EGRESS_URL")
+    let custom = std::env::var("TETHER_EGRESS_URL")
         .ok()
         .filter(|s| !s.is_empty());
     let mut endpoints: Vec<String> = Vec::new();
@@ -237,7 +237,7 @@ pub fn check_interference() -> InterferenceReport {
     let proxy_env = proxy_variables();
     let (default_interface, default_gateway) = default_route();
 
-    // A TUN-like default route that is not one of ours means another VPN is in TUN mode. Hive
+    // A TUN-like default route that is not one of ours means another VPN is in TUN mode. Tether
     // itself uses QUIC over UDP and does not create a TUN device, so *any* tun/wg/ppp default is
     // foreign.
     let foreign_tunnel = default_interface
@@ -253,7 +253,7 @@ pub fn check_interference() -> InterferenceReport {
     }
     if foreign_tunnel {
         parts.push(
-            "another VPN/proxy owns the default route (TUN mode); Hive traffic may be forwarded by it"
+            "another VPN/proxy owns the default route (TUN mode); Tether traffic may be forwarded by it"
                 .to_string(),
         );
     }
@@ -309,7 +309,7 @@ fn resolve_system(host: &str) -> Result<Vec<IpAddr>, String> {
 }
 
 async fn resolve_doh(host: &str) -> Result<Vec<IpAddr>, String> {
-    let url = std::env::var("HIVE_TRUSTED_DNS_URL")
+    let url = std::env::var("TETHER_TRUSTED_DNS_URL")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| TRUSTED_DOH.to_string());
@@ -371,7 +371,7 @@ fn is_private(addr: &IpAddr) -> bool {
     }
 }
 
-/// Names that indicate a VPN tunnel interface. Deliberately broad: Hive does not create a TUN
+/// Names that indicate a VPN tunnel interface. Deliberately broad: Tether does not create a TUN
 /// device, so a TUN default route is always foreign.
 fn is_foreign_tunnel_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();

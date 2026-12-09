@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use hive_proto::{read_frame, write_frame, Frame, PeerIdentity, Role};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use tether_proto::{read_frame, write_frame, Frame, PeerIdentity, Role};
 
 use crate::state::AppState;
 
@@ -18,7 +18,7 @@ pub async fn spawn(state: AppState, addr: std::net::SocketAddr) -> anyhow::Resul
         return Ok(());
     }
     let identity = PeerIdentity::generate()?;
-    let cfg = hive_proto::server_quic_config(&identity)?;
+    let cfg = tether_proto::server_quic_config(&identity)?;
     let endpoint = Endpoint::server(cfg, addr)?;
     tracing::info!(addr = %endpoint.local_addr()?, "relay listening");
 
@@ -100,7 +100,7 @@ async fn handle_connection(state: AppState, conn: Connection) -> anyhow::Result<
     write_frame(
         &mut send,
         &Frame::HelloOk {
-            v: hive_proto::PROTOCOL_VERSION,
+            v: tether_proto::PROTOCOL_VERSION,
         },
     )
     .await?;

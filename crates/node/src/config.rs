@@ -9,19 +9,19 @@ use serde::{Deserialize, Serialize};
 use crate::upstream::Provider;
 
 #[derive(Parser, Debug)]
-#[command(name = "hived", version, about = "Hive sharing agent")]
+#[command(name = "tetherd", version, about = "Tether sharing agent")]
 struct Cli {
-    /// Control plane base URL, e.g. https://hive.example.com
-    #[arg(long, env = "HIVE_SERVER")]
+    /// Control plane base URL, e.g. https://tether.example.com
+    #[arg(long, env = "TETHER_SERVER")]
     server: Option<String>,
     /// Node id, from the dashboard.
-    #[arg(long, env = "HIVE_NODE")]
+    #[arg(long, env = "TETHER_NODE")]
     node: Option<String>,
     /// Node token, from the dashboard.
-    #[arg(long, env = "HIVE_TOKEN")]
+    #[arg(long, env = "TETHER_TOKEN")]
     token: Option<String>,
     /// Path to the config file.
-    #[arg(long, env = "HIVE_CONFIG")]
+    #[arg(long, env = "TETHER_CONFIG")]
     config: Option<PathBuf>,
     /// UDP port to listen on for peer traffic (0 = ephemeral).
     #[arg(long)]
@@ -93,7 +93,7 @@ impl Config {
         let cli = Cli::parse();
         let path = cli.config.clone().or_else(|| {
             dirs_config()
-                .map(|d| d.join("hived.toml"))
+                .map(|d| d.join("tetherd.toml"))
                 .filter(|p| p.exists())
         });
 
@@ -188,18 +188,18 @@ impl Config {
 
 fn path_hint() -> String {
     dirs_config()
-        .map(|d| d.join("hived.toml").display().to_string())
-        .unwrap_or_else(|| "hived.toml".into())
+        .map(|d| d.join("tetherd.toml").display().to_string())
+        .unwrap_or_else(|| "tetherd.toml".into())
 }
 
 fn dirs_config() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|p| p.join("hive"))
+        .map(|p| p.join("tether"))
 }
 
-/// Sensible defaults so `hived` works out of the box for the common cases.
+/// Sensible defaults so `tetherd` works out of the box for the common cases.
 pub fn default_providers() -> Vec<Provider> {
     let mut out = Vec::new();
     if std::env::var("ANTHROPIC_API_KEY").is_ok() {

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
-use hive_proto::{node_accept, read_hello, PeerIdentity, SessionKey, Ticket, Tunnel, Usage};
 use serde_json::json;
+use tether_proto::{node_accept, read_hello, PeerIdentity, SessionKey, Ticket, Tunnel, Usage};
 use tokio::sync::{mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -96,8 +96,10 @@ pub async fn run(cfg: Config) -> Result<()> {
 
     // ---- peer listener -----------------------------------------------------
     let identity = PeerIdentity::generate()?;
-    let endpoint =
-        hive_proto::server_endpoint(SocketAddr::from(([0, 0, 0, 0], cfg.listen_port)), &identity)?;
+    let endpoint = tether_proto::server_endpoint(
+        SocketAddr::from(([0, 0, 0, 0], cfg.listen_port)),
+        &identity,
+    )?;
     let local_port = endpoint.local_addr()?.port();
     tracing::info!(port = local_port, "peer listener bound");
 
@@ -105,7 +107,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     // work for the common cone-NAT case without any port forwarding.
     let mut advertised = cfg.endpoints(local_port);
     if advertised.is_empty() {
-        if let Some(mapped) = hive_proto::stun::discover(local_port).await {
+        if let Some(mapped) = tether_proto::stun::discover(local_port).await {
             tracing::info!(%mapped, "discovered public udp endpoint via stun");
             advertised.push(mapped.to_string());
         }
@@ -206,9 +208,9 @@ async fn serve_incoming(
     let ticket = match ticket {
         Some(t) => t,
         None => {
-            let _ = hive_proto::write_frame(
+            let _ = tether_proto::write_frame(
                 &mut send,
-                &hive_proto::Frame::err("unknown_session", "no such session"),
+                &tether_proto::Frame::err("unknown_session", "no such session"),
             )
             .await;
             let _ = send.finish();
@@ -216,9 +218,9 @@ async fn serve_incoming(
         }
     };
     if ticket.is_expired(chrono::Utc::now().timestamp()) {
-        let _ = hive_proto::write_frame(
+        let _ = tether_proto::write_frame(
             &mut send,
-            &hive_proto::Frame::err("expired", "session expired"),
+            &tether_proto::Frame::err("expired", "session expired"),
         )
         .await;
         let _ = send.finish();
@@ -227,7 +229,7 @@ async fn serve_incoming(
     let key: SessionKey = ticket.session_key()?;
     node_accept(&mut send, &mut recv, &hello, &key).await?;
 
-    let mut tunnel = Tunnel::new((send, recv), &key, hive_proto::Role::Node);
+    let mut tunnel = Tunnel::new((send, recv), &key, tether_proto::Role::Node);
     handle_tunnel(&mut tunnel, &ticket, providers).await
 }
 
@@ -240,7 +242,7 @@ async fn handle_tunnel(
 ) -> Result<()> {
     // First sealed frame tells us which HTTP request this is.
     let head = match tunnel.read_frame_required().await? {
-        hive_proto::Frame::ReqHead {
+        tether_proto::Frame::ReqHead {
             method,
             path,
             headers,
@@ -257,7 +259,7 @@ async fn handle_tunnel(
         Some(p) => p.clone(),
         None => {
             tunnel
-                .write_frame(&hive_proto::Frame::err(
+                .write_frame(&tether_proto::Frame::err(
                     "no_provider",
                     format!("this node does not share '{provider_id}'"),
                 ))
@@ -275,7 +277,7 @@ async fn handle_tunnel(
     if let Err(e) = &result {
         tracing::warn!(%provider_id, error = %e, "upstream failed");
         let _ = tunnel
-            .write_frame(&hive_proto::Frame::err("upstream_failed", e.to_string()))
+            .write_frame(&tether_proto::Frame::err("upstream_failed", e.to_string()))
             .await;
         let _ = tunnel.send.finish().await;
     }
@@ -320,7 +322,7 @@ fn provider_for_path(default_provider: &str, path: &str) -> String {
 }
 
 fn model_from_path(_path: &str, headers: &[(String, String)]) -> String {
-    hive_proto::header(headers, "x-hive-model")
+    tether_proto::header(headers, "x-tether-model")
         .unwrap_or_default()
         .to_string()
 }
@@ -463,7 +465,7 @@ async fn connect_control(
 
 /// Dial a consumer's advertised endpoints so that the *node* is the initiating side. The consumer
 /// answers with a greeting stream we use to identify the session, then both sides proceed exactly
-/// as in a direct connection. `hive_proto::tunnel` handles the rest.
+/// as in a direct connection. `tether_proto::tunnel` handles the rest.
 async fn reverse_dial(
     sessions: &Sessions,
     advertised: &Arc<RwLock<Vec<String>>>,
@@ -483,12 +485,12 @@ async fn reverse_dial(
             return;
         }
     };
-    let nonce = match hive_proto::random_nonce() {
+    let nonce = match tether_proto::random_nonce() {
         Ok(n) => n,
         Err(_) => return,
     };
-    let proof = key.proof(hive_proto::Role::Node, nonce.as_bytes());
-    let endpoint = match hive_proto::client_endpoint() {
+    let proof = key.proof(tether_proto::Role::Node, nonce.as_bytes());
+    let endpoint = match tether_proto::client_endpoint() {
         Ok(e) => e,
         Err(e) => {
             tracing::debug!(error = %e, "cannot create punch endpoint");
@@ -502,7 +504,7 @@ async fn reverse_dial(
         else {
             continue;
         };
-        let connecting = match endpoint.connect(addr, hive_proto::PEER_SERVER_NAME) {
+        let connecting = match endpoint.connect(addr, tether_proto::PEER_SERVER_NAME) {
             Ok(c) => c,
             Err(_) => continue,
         };
@@ -516,12 +518,12 @@ async fn reverse_dial(
             Ok(s) => s,
             Err(_) => continue,
         };
-        if hive_proto::write_frame(
+        if tether_proto::write_frame(
             &mut send,
-            &hive_proto::Frame::Hello {
-                v: hive_proto::PROTOCOL_VERSION,
+            &tether_proto::Frame::Hello {
+                v: tether_proto::PROTOCOL_VERSION,
                 sid: sid.to_string(),
-                role: hive_proto::Role::Node,
+                role: tether_proto::Role::Node,
                 nonce: nonce.clone(),
                 proof: proof.clone(),
             },
@@ -579,11 +581,11 @@ async fn join_relay(sessions: &Sessions, sid: &str) {
     let Some(addr) = parse_endpoints(&[relay]).into_iter().next() else {
         return;
     };
-    let endpoint = match hive_proto::client_endpoint() {
+    let endpoint = match tether_proto::client_endpoint() {
         Ok(e) => e,
         Err(_) => return,
     };
-    let conn = match endpoint.connect(addr, hive_proto::PEER_SERVER_NAME) {
+    let conn = match endpoint.connect(addr, tether_proto::PEER_SERVER_NAME) {
         Ok(c) => c,
         Err(_) => return,
     };
@@ -601,17 +603,17 @@ async fn join_relay(sessions: &Sessions, sid: &str) {
         Ok(k) => k,
         Err(_) => return,
     };
-    let nonce = match hive_proto::random_nonce() {
+    let nonce = match tether_proto::random_nonce() {
         Ok(n) => n,
         Err(_) => return,
     };
-    let proof = key.proof(hive_proto::Role::Node, nonce.as_bytes());
-    if hive_proto::write_frame(
+    let proof = key.proof(tether_proto::Role::Node, nonce.as_bytes());
+    if tether_proto::write_frame(
         &mut send,
-        &hive_proto::Frame::Hello {
-            v: hive_proto::PROTOCOL_VERSION,
+        &tether_proto::Frame::Hello {
+            v: tether_proto::PROTOCOL_VERSION,
             sid: sid.to_string(),
-            role: hive_proto::Role::Node,
+            role: tether_proto::Role::Node,
             nonce,
             proof,
         },
@@ -621,8 +623,8 @@ async fn join_relay(sessions: &Sessions, sid: &str) {
     {
         return;
     }
-    match hive_proto::read_frame(&mut recv).await {
-        Ok(Some(hive_proto::Frame::HelloOk { .. })) => {}
+    match tether_proto::read_frame(&mut recv).await {
+        Ok(Some(tether_proto::Frame::HelloOk { .. })) => {}
         _ => return,
     }
     let providers = match PROVIDERS.get() {
@@ -647,7 +649,7 @@ static SESSIONS: std::sync::OnceLock<Sessions> = std::sync::OnceLock::new();
 /// Rough public IP discovery without STUN: ask the control plane's host. Kept as a fallback for
 /// environments where outbound UDP is blocked but TCP is not.
 pub fn public_ip_hint() -> Option<String> {
-    std::env::var("HIVE_PUBLIC_IP")
+    std::env::var("TETHER_PUBLIC_IP")
         .ok()
         .filter(|s| !s.is_empty())
 }
@@ -762,7 +764,7 @@ mod tests {
             node: "nd_test".into(),
             client: "acct".into(),
             exp: i64::MAX,
-            policy: hive_proto::Policy::default(),
+            policy: tether_proto::Policy::default(),
             node_endpoints: Vec::new(),
             client_endpoints: Vec::new(),
             relay: None,

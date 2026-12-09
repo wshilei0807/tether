@@ -1,9 +1,9 @@
 [package]
-name = "hive-proto"
+name = "tether-proto"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Wire protocol, session tickets and QUIC helpers shared by the Hive server, node agent and client"
+description = "Wire protocol, session tickets and QUIC helpers shared by the Tether server, node agent and client"
 
 [dependencies]
 bytes.workspace = true
@@ -18,5 +18,5 @@ subtle.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync", "net", "rt", "time"] }
 
 [lib]
-name = "hive_proto"
+name = "tether_proto"
 path = "src/lib.rs"

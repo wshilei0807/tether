@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
-    /// Control plane base URL, e.g. https://hive.example.com
+    /// Control plane base URL, e.g. https://tether.example.com
     #[serde(default)]
     pub server: String,
     /// Bearer token (JWT) or API key.
@@ -37,7 +37,7 @@ pub struct State {
     #[serde(default)]
     pub block_hosts_override: Vec<String>,
     /// Claude Code / GPT CLI version policy. Kept in the state file so it survives upgrades and so
-    /// `veil claude hold|block|pin` persists across restarts.
+    /// `tether claude hold|block|pin` persists across restarts.
     #[serde(default)]
     pub claude: crate::versions::Policy,
 }
@@ -47,10 +47,10 @@ fn default_port() -> u16 {
 }
 
 pub fn state_path() -> PathBuf {
-    if let Ok(path) = std::env::var("VEIL_CLIENT_STATE") {
+    if let Ok(path) = std::env::var("TETHER_CLIENT_STATE") {
         return PathBuf::from(path);
     }
-    if let Ok(path) = std::env::var("HIVE_CLIENT_STATE") {
+    if let Ok(path) = std::env::var("TETHER_CLIENT_STATE") {
         return PathBuf::from(path);
     }
     crate::brand::config_dir().join("client.toml")
@@ -63,7 +63,7 @@ pub fn legacy_state_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("hive").join("client.toml")
+    base.join("tether").join("client.toml")
 }
 
 impl State {

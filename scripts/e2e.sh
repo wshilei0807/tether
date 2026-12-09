@@ -18,10 +18,10 @@ GW_PORT=${GW_PORT:-18911}
 # A second consumer gateway forced onto the relay, so the fallback data path is exercised too.
 RELAY_GW_PORT=${RELAY_GW_PORT:-18913}
 UPSTREAM_PORT=${UPSTREAM_PORT:-19910}
-DB_URL=${DB_URL:-postgres://hive:hive@127.0.0.1:55432/hive}
+DB_URL=${DB_URL:-postgres://tether:tether@127.0.0.1:55432/tether}
 KEEP=${1:-}
 
-WORK=$(mktemp -d /tmp/hive-e2e.XXXXXX)
+WORK=$(mktemp -d /tmp/tether-e2e.XXXXXX)
 PIDS=()
 
 cleanup() {
@@ -45,39 +45,39 @@ wait_http() {
 
 cd "$ROOT"
 log "building binaries"
-cargo build --quiet -p hive-server -p hive-node -p hive-client
+cargo build --quiet -p tether-server -p tether-node -p tether-client
 
 log "starting fake upstream on :$UPSTREAM_PORT"
 python3 scripts/fake_upstream.py "$UPSTREAM_PORT" >"$WORK/upstream.log" 2>&1 &
 PIDS+=($!)
 
 log "starting control plane on :$API_PORT"
-HIVE_HTTP_ADDR="127.0.0.1:$API_PORT" \
-HIVE_RELAY_ADDR="127.0.0.1:$RELAY_PORT" \
-HIVE_RELAY_PUBLIC="127.0.0.1:$RELAY_PORT" \
-HIVE_JWT_SECRET="e2e-secret-not-for-production" \
-HIVE_DATABASE_URL="$DB_URL" \
-HIVE_DB_POOL=4 \
-HIVE_OPEN_REGISTRATION=true \
-HIVE_TRUST_PROXY=true \
+TETHER_HTTP_ADDR="127.0.0.1:$API_PORT" \
+TETHER_RELAY_ADDR="127.0.0.1:$RELAY_PORT" \
+TETHER_RELAY_PUBLIC="127.0.0.1:$RELAY_PORT" \
+TETHER_JWT_SECRET="e2e-secret-not-for-production" \
+TETHER_DATABASE_URL="$DB_URL" \
+TETHER_DB_POOL=4 \
+TETHER_OPEN_REGISTRATION=true \
+TETHER_TRUST_PROXY=true \
 RUST_LOG=info \
-  ./target/debug/hive-server >"$WORK/server.log" 2>&1 &
+  ./target/debug/tether-server >"$WORK/server.log" 2>&1 &
 PIDS+=($!)
 wait_http "http://127.0.0.1:$API_PORT/healthz" "control plane"
 
 # A second replica on the same database. The node and the client attach to different replicas, so
 # every ticket the consumer requests from replica B has to reach a node attached to replica A.
 log "starting a second control plane replica on :$API2_PORT"
-HIVE_HTTP_ADDR="127.0.0.1:$API2_PORT" \
-HIVE_RELAY_ADDR="127.0.0.1:$((RELAY_PORT + 1))" \
-HIVE_RELAY_PUBLIC="127.0.0.1:$RELAY_PORT" \
-HIVE_JWT_SECRET="e2e-secret-not-for-production" \
-HIVE_DATABASE_URL="$DB_URL" \
-HIVE_DB_POOL=4 \
-HIVE_OPEN_REGISTRATION=true \
-HIVE_TRUST_PROXY=true \
+TETHER_HTTP_ADDR="127.0.0.1:$API2_PORT" \
+TETHER_RELAY_ADDR="127.0.0.1:$((RELAY_PORT + 1))" \
+TETHER_RELAY_PUBLIC="127.0.0.1:$RELAY_PORT" \
+TETHER_JWT_SECRET="e2e-secret-not-for-production" \
+TETHER_DATABASE_URL="$DB_URL" \
+TETHER_DB_POOL=4 \
+TETHER_OPEN_REGISTRATION=true \
+TETHER_TRUST_PROXY=true \
 RUST_LOG=info \
-  ./target/debug/hive-server >"$WORK/server2.log" 2>&1 &
+  ./target/debug/tether-server >"$WORK/server2.log" 2>&1 &
 PIDS+=($!)
 wait_http "http://127.0.0.1:$API2_PORT/healthz" "second control plane"
 
@@ -90,7 +90,7 @@ ACCOUNT=$(printf '%s' "$reg" | python3 -c 'import sys,json;print(json.load(sys.s
 log "registered $email"
 
 # Login throttle: a wrong password must be rejected, and three of them must ban the source. The
-# e2e server runs with HIVE_TRUST_PROXY=true so this block can present a distinct `X-Forwarded-For`
+# e2e server runs with TETHER_TRUST_PROXY=true so this block can present a distinct `X-Forwarded-For`
 # and avoid banning loopback, which the rest of the script logs in from.
 log "login throttle: three failures ban the source"
 # A fresh source per run: the throttle table lives in Postgres and survives between runs, so a fixed
@@ -136,7 +136,7 @@ NODE_ID=$(printf '%s' "$node" | python3 -c 'import sys,json;print(json.load(sys.
 NODE_TOKEN=$(printf '%s' "$node" | python3 -c 'import sys,json;print(json.load(sys.stdin)["node_token"])')
 log "created node $NODE_ID"
 
-cat >"$WORK/hived.toml" <<EOF
+cat >"$WORK/tetherd.toml" <<EOF
 server = "$API"
 node_id = "$NODE_ID"
 token = "$NODE_TOKEN"
@@ -168,7 +168,7 @@ header = "authorization"
 EOF
 
 log "starting sharing node"
-./target/debug/hived --config "$WORK/hived.toml" >"$WORK/node.log" 2>&1 &
+./target/debug/tetherd --config "$WORK/tetherd.toml" >"$WORK/node.log" 2>&1 &
 PIDS+=($!)
 
 log "waiting for the node to attach"
@@ -192,12 +192,12 @@ EOF
 chmod 600 "$WORK/client.toml"
 
 log "starting consumer gateway on :$GW_PORT"
-VEIL_CLIENT_STATE="$WORK/client.toml" \
-HIVE_GUARD=off \
-HIVE_HEALTH_INTERVAL_SECS=5 \
-HIVE_DIRECT_TIMEOUT_MS=2000 \
-RUST_LOG=info,veil=debug \
-  ./target/debug/veil serve >"$WORK/client.log" 2>&1 &
+TETHER_CLIENT_STATE="$WORK/client.toml" \
+TETHER_GUARD=off \
+TETHER_HEALTH_INTERVAL_SECS=5 \
+TETHER_DIRECT_TIMEOUT_MS=2000 \
+RUST_LOG=info,tether=debug \
+  ./target/debug/tether serve >"$WORK/client.log" 2>&1 &
 PIDS+=($!)
 wait_http "http://127.0.0.1:$GW_PORT/health" "gateway"
 
@@ -253,12 +253,12 @@ port = $RELAY_GW_PORT
 EOF
 chmod 600 "$WORK/client-relay.toml"
 
-VEIL_CLIENT_STATE="$WORK/client-relay.toml" \
-HIVE_GUARD=off \
-HIVE_FORCE_RELAY=1 \
-HIVE_HEALTH_INTERVAL_SECS=5 \
-RUST_LOG=info,veil=debug \
-  ./target/debug/veil serve >"$WORK/client-relay.log" 2>&1 &
+TETHER_CLIENT_STATE="$WORK/client-relay.toml" \
+TETHER_GUARD=off \
+TETHER_FORCE_RELAY=1 \
+TETHER_HEALTH_INTERVAL_SECS=5 \
+RUST_LOG=info,tether=debug \
+  ./target/debug/tether serve >"$WORK/client-relay.log" 2>&1 &
 PIDS+=($!)
 wait_http "http://127.0.0.1:$RELAY_GW_PORT/health" "relay gateway"
 
@@ -375,7 +375,7 @@ held=$(curl -fsS -m 30 "http://127.0.0.1:$GW_PORT/status" |
 [ "$held" = "True 2.1.0" ] || fail "expected the held version 2.1.0 to be recorded, got '$held'"
 
 log "an explicitly blocked client version is refused with a reason, without a restart"
-VEIL_CLIENT_STATE="$WORK/client.toml" ./target/debug/veil claude block 2.0.12 --reason "test: known breakage" >/dev/null
+TETHER_CLIENT_STATE="$WORK/client.toml" ./target/debug/tether claude block 2.0.12 --reason "test: known breakage" >/dev/null
 # The running gateway re-reads the policy from the state file, so the block must take effect on the
 # next request. If this fails, a user who blocks a broken version keeps being served it.
 body=$(curl -s -m 30 -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
@@ -386,7 +386,7 @@ printf '%s' "$body" | grep -q "test: known breakage" ||
   fail "blocked version should be refused with its reason, got: $body"
 
 log "the block can be removed again just as live"
-VEIL_CLIENT_STATE="$WORK/client.toml" ./target/debug/veil claude unblock 2.0.12 >/dev/null
+TETHER_CLIENT_STATE="$WORK/client.toml" ./target/debug/tether claude unblock 2.0.12 >/dev/null
 code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
   -H 'content-type: application/json' \
   -H 'user-agent: claude-cli/2.0.12 (external, cli)' \

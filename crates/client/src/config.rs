@@ -34,11 +34,11 @@ pub struct Config {
 impl Config {
     pub fn from_state(state: State, bind_override: Option<SocketAddr>) -> Result<Self> {
         let bind = bind_override.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], state.port)));
-        let gateway_token = std::env::var("HIVE_GATEWAY_TOKEN").unwrap_or_default();
-        let force_relay = std::env::var("HIVE_FORCE_RELAY")
+        let gateway_token = std::env::var("TETHER_GATEWAY_TOKEN").unwrap_or_default();
+        let force_relay = std::env::var("TETHER_FORCE_RELAY")
             .map(|v| v == "1")
             .unwrap_or(false);
-        let direct_timeout_ms = std::env::var("HIVE_DIRECT_TIMEOUT_MS")
+        let direct_timeout_ms = std::env::var("TETHER_DIRECT_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(2500);
@@ -49,9 +49,9 @@ impl Config {
                 .unwrap_or(default)
         };
         let handshake_timeout =
-            std::time::Duration::from_secs(secs_env("HIVE_HANDSHAKE_TIMEOUT_SECS", 10));
+            std::time::Duration::from_secs(secs_env("TETHER_HANDSHAKE_TIMEOUT_SECS", 10));
         let response_head_timeout =
-            std::time::Duration::from_secs(secs_env("HIVE_RESPONSE_HEAD_TIMEOUT_SECS", 300));
+            std::time::Duration::from_secs(secs_env("TETHER_RESPONSE_HEAD_TIMEOUT_SECS", 300));
         let claude = state.claude.clone().with_env();
         Ok(Self {
             state,
@@ -67,10 +67,10 @@ impl Config {
 
     /// The provider hosts whose direct egress is blocked while the link is down.
     ///
-    /// Precedence: `HIVE_GUARD_HOSTS` (comma separated, replaces everything) → the state file's
+    /// Precedence: `TETHER_GUARD_HOSTS` (comma separated, replaces everything) → the state file's
     /// `block_hosts_override` / `block_hosts_extra` → the built-in [`crate::domains`] list.
     pub fn block_hosts(&self) -> Vec<String> {
-        if let Ok(list) = std::env::var("HIVE_GUARD_HOSTS") {
+        if let Ok(list) = std::env::var("TETHER_GUARD_HOSTS") {
             let hosts: Vec<String> = list
                 .split(',')
                 .map(|s| s.trim().to_string())

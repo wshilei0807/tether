@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage build for hive-server.
+# Multi-stage build for tether-server.
 #
 # The build stage caches the dependency graph separately from the sources, so editing application
 # code does not recompile every crate. The runtime image is a distroless-style static binary with no
@@ -22,27 +22,27 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 COPY --from=planner /build/recipe.json recipe.json
 # Compile dependencies only (this layer is cached until Cargo.lock changes).
-RUN cargo chef cook --release --recipe-path recipe.json -p hive-server
+RUN cargo chef cook --release --recipe-path recipe.json -p tether-server
 COPY rust-toolchain.toml ./
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release -p hive-server --bin hive-server \
- && strip target/release/hive-server
+RUN cargo build --release -p tether-server --bin tether-server \
+ && strip target/release/tether-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --home /nonexistent --shell /usr/sbin/nologin hive
-COPY --from=builder /build/target/release/hive-server /usr/local/bin/hive-server
+ && useradd --system --uid 10001 --home /nonexistent --shell /usr/sbin/nologin tether
+COPY --from=builder /build/target/release/tether-server /usr/local/bin/tether-server
 
 USER 10001
 EXPOSE 8080/tcp 4433/udp
-ENV HIVE_HTTP_ADDR=0.0.0.0:8080 \
-    HIVE_RELAY_ADDR=0.0.0.0:4433 \
+ENV TETHER_HTTP_ADDR=0.0.0.0:8080 \
+    TETHER_RELAY_ADDR=0.0.0.0:4433 \
     RUST_LOG=info
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
 
-ENTRYPOINT ["/usr/local/bin/hive-server"]
+ENTRYPOINT ["/usr/local/bin/tether-server"]

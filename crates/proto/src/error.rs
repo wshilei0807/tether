@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Errors produced while speaking the Hive protocol.
+/// Errors produced while speaking the Tether protocol.
 #[derive(Debug)]
 pub enum ProtoError {
     /// The peer closed the stream or connection.

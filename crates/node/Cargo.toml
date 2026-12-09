@@ -1,12 +1,12 @@
 [package]
-name = "hive-node"
+name = "tether-node"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hive sharing agent: exposes a local Claude/GPT credential to the Hive network"
+description = "Tether sharing agent: exposes a local Claude/GPT credential to the Tether network"
 
 [dependencies]
-hive-proto.workspace = true
+tether-proto.workspace = true
 
 anyhow.workspace = true
 bytes.workspace = true
@@ -26,5 +26,5 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [[bin]]
-name = "hived"
+name = "tetherd"
 path = "src/main.rs"

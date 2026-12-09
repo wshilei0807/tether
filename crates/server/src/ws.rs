@@ -1,6 +1,6 @@
 //! WebSocket control channels for nodes and consumers.
 //!
-//! * `/api/v1/ws/node`    – `hived` attaches here: authenticates with its node token, then sends
+//! * `/api/v1/ws/node`    – `tetherd` attaches here: authenticates with its node token, then sends
 //!   heartbeats (endpoints, providers, models) and usage reports, and receives session tickets.
 //! * `/api/v1/ws/client`  – the consuming client attaches here: authenticates with a JWT or API key,
 //!   then requests sessions and receives tickets.
@@ -16,8 +16,8 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use hive_proto::Usage;
 use serde_json::json;
+use tether_proto::Usage;
 use tokio::sync::mpsc;
 
 use crate::api::nodes;

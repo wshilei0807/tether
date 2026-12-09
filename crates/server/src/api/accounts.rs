@@ -104,7 +104,7 @@ pub async fn register(
     validate_password(&req.password)?;
     let hash = hash_password(&req.password)?;
     let display = if req.display_name.trim().is_empty() {
-        email.split('@').next().unwrap_or("hive").to_string()
+        email.split('@').next().unwrap_or("tether").to_string()
     } else {
         req.display_name.trim().to_string()
     };

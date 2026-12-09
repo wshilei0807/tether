@@ -1,12 +1,12 @@
-//! Hive wire protocol.
+//! Tether wire protocol.
 //!
 //! This crate is shared by the three binaries:
 //!
-//! * `hive-server` – the stateless control plane (accounts, billing, signalling, relay).
-//! * `hived` – the *sharing* side agent, installed on a machine that owns a Claude/GPT
+//! * `tether-server` – the stateless control plane (accounts, billing, signalling, relay).
+//! * `tetherd` – the *sharing* side agent, installed on a machine that owns a Claude/GPT
 //!   credential. It exposes a QUIC listener and proxies requests upstream.
-//! * `veil` – the *consuming* side client. It exposes a local Anthropic/OpenAI compatible
-//!   HTTP gateway and tunnels requests to a `hived` peer (P2P first, relay second).
+//! * `tether` – the *consuming* side client. It exposes a local Anthropic/OpenAI compatible
+//!   HTTP gateway and tunnels requests to a `tetherd` peer (P2P first, relay second).
 //!
 //! Everything that travels on the wire between peers is defined here so that both sides can
 //! never drift apart.
@@ -37,11 +37,11 @@ pub use usage::{Usage, UsageScanner};
 pub const PROTOCOL_VERSION: u16 = 1;
 
 /// ALPN used for every peer-to-peer and relay QUIC connection.
-pub const ALPN: &[u8] = b"hive/1";
+pub const ALPN: &[u8] = b"tether/1";
 
 /// Domain name presented in the self signed peer certificate. Peers authenticate each other with
 /// the session key handed out by the control plane, not with PKI.
-pub const PEER_SERVER_NAME: &str = "hive.peer";
+pub const PEER_SERVER_NAME: &str = "tether.peer";
 
 /// Hard ceiling for a single control frame. Request/response *bodies* are raw stream bytes and are
 /// not limited by this.

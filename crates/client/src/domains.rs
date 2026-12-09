@@ -59,14 +59,14 @@ pub const PROVIDER_WILDCARDS: &[&str] = &[
     "*.openai.com",
 ];
 
-/// Public "what is my IP" services used by `veil doctor` to prove traffic leaves through the
+/// Public "what is my IP" services used by `tether doctor` to prove traffic leaves through the
 /// tunnel egress rather than the local connection. Tried in order until one answers.
 pub const DIAGNOSTIC_HOSTS: &[&str] = &["api.ipify.org", "icanhazip.com", "ifconfig.me"];
 
 /// The minimal set that must be reachable for the line to count as `primary`.
 ///
 /// The competitor uses `{api.anthropic.com, claude.ai}`: one host proves the API path, the other
-/// proves the web path. Hive probes a single provider/model data path, so this list is the
+/// proves the web path. Tether probes a single provider/model data path, so this list is the
 /// documented intent that the health monitor maps onto ("a successful probe on the Anthropic
 /// provider is a primary hit").
 pub const MINIMAL_PRIMARY: &[&str] = &["api.anthropic.com", "claude.ai"];

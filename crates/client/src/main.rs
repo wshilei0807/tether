@@ -1,8 +1,8 @@
-//! `veil` – the consuming client (product name: Veil; the platform is Hive).
+//! `tether` – the consuming client (product name: Tether; the platform is Tether).
 //!
 //! Three jobs:
 //!
-//! 1. **Always-on.** `veild` supervises a gateway child and restarts it if it dies, so the private
+//! 1. **Always-on.** `tetherd` supervises a gateway child and restarts it if it dies, so the private
 //!    line survives a crash, an OOM kill or a reboot. Leaving the line requires an explicit,
 //!    re-confirmed quit; see [`daemon`].
 //! 2. **Gateway.** A local HTTP server that speaks the Anthropic Messages API and the OpenAI Chat
@@ -40,7 +40,8 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,veil=debug")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,tether=debug")),
         )
         .with_target(false)
         .init();

@@ -222,11 +222,11 @@ pub fn is_identifying_header(name: &str) -> bool {
     )
 }
 
-/// Internal gateway headers. They are meaningful between Veil and the node and must never reach the
+/// Internal gateway headers. They are meaningful between Tether and the node and must never reach the
 /// provider.
 pub fn is_internal_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("x-veil-") || name.starts_with("x-hive-")
+    name.starts_with("x-tether-") || name.starts_with("x-tether-")
 }
 
 #[cfg(test)]
@@ -290,8 +290,8 @@ mod tests {
 
     #[test]
     fn internal_gateway_headers_never_reach_the_provider() {
-        assert!(is_internal_header("x-veil-trace"));
-        assert!(is_internal_header("X-Hive-Model"));
+        assert!(is_internal_header("x-tether-trace"));
+        assert!(is_internal_header("X-Tether-Model"));
         assert!(!is_internal_header("x-stainless-package-version"));
     }
 }

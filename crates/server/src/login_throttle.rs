@@ -6,10 +6,10 @@
 //!
 //! Three knobs, all in the environment:
 //!
-//! * `HIVE_LOGIN_MAX_FAILURES` (default `3`) – failures inside the window before a ban.
-//! * `HIVE_LOGIN_WINDOW_SECONDS` (default `900`) – how long a failure keeps counting. An occasional
+//! * `TETHER_LOGIN_MAX_FAILURES` (default `3`) – failures inside the window before a ban.
+//! * `TETHER_LOGIN_WINDOW_SECONDS` (default `900`) – how long a failure keeps counting. An occasional
 //!   typo days apart therefore never adds up to a ban.
-//! * `HIVE_LOGIN_BAN_SECONDS` (default `86400`) – ban length, counted from the failure that tripped
+//! * `TETHER_LOGIN_BAN_SECONDS` (default `86400`) – ban length, counted from the failure that tripped
 //!   it.
 //!
 //! The ban is an absolute timestamp, so every replica enforces the same deadline. A successful
@@ -39,9 +39,13 @@ impl Policy {
                 .unwrap_or(default)
         };
         Self {
-            max_failures: env_i64("HIVE_LOGIN_MAX_FAILURES", 3).clamp(1, 1000) as i32,
-            window: Duration::seconds(env_i64("HIVE_LOGIN_WINDOW_SECONDS", 900).clamp(1, 604_800)),
-            ban: Duration::seconds(env_i64("HIVE_LOGIN_BAN_SECONDS", 86_400).clamp(1, 31_536_000)),
+            max_failures: env_i64("TETHER_LOGIN_MAX_FAILURES", 3).clamp(1, 1000) as i32,
+            window: Duration::seconds(
+                env_i64("TETHER_LOGIN_WINDOW_SECONDS", 900).clamp(1, 604_800),
+            ),
+            ban: Duration::seconds(
+                env_i64("TETHER_LOGIN_BAN_SECONDS", 86_400).clamp(1, 31_536_000),
+            ),
         }
     }
 }

@@ -117,9 +117,9 @@ impl Verdict {
     pub fn message(&self) -> Option<String> {
         match self {
             Verdict::Held { version, tested } => Some(format!(
-                "Claude Code {version} is newer than the version this Veil build was tested with \
-                 ({tested}). It is allowed for now, but please hold the update until Veil catches \
-                 up: `veil claude hold {version}` after verifying, or pin the client back to {tested}."
+                "Claude Code {version} is newer than the version this Tether build was tested with \
+                 ({tested}). It is allowed for now, but please hold the update until Tether catches \
+                 up: `tether claude hold {version}` after verifying, or pin the client back to {tested}."
             )),
             Verdict::Refused { reason, .. } => Some(reason.clone()),
             _ => None,
@@ -187,18 +187,18 @@ impl Default for Policy {
 impl Policy {
     /// Read a policy from the environment, for one-off runs and for tests.
     ///
-    /// `VEIL_CLAUDE_TESTED`, `VEIL_CLAUDE_MIN`, `VEIL_CLAUDE_PIN_API`, `VEIL_CLAUDE_POLICY=off`.
+    /// `TETHER_CLAUDE_TESTED`, `TETHER_CLAUDE_MIN`, `TETHER_CLAUDE_PIN_API`, `TETHER_CLAUDE_POLICY=off`.
     pub fn with_env(mut self) -> Self {
-        if let Ok(v) = std::env::var("VEIL_CLAUDE_TESTED") {
+        if let Ok(v) = std::env::var("TETHER_CLAUDE_TESTED") {
             self.tested_through = v;
         }
-        if let Ok(v) = std::env::var("VEIL_CLAUDE_MIN") {
+        if let Ok(v) = std::env::var("TETHER_CLAUDE_MIN") {
             self.minimum = v;
         }
-        if let Ok(v) = std::env::var("VEIL_CLAUDE_PIN_API") {
+        if let Ok(v) = std::env::var("TETHER_CLAUDE_PIN_API") {
             self.pin_api_version = v;
         }
-        if std::env::var("VEIL_CLAUDE_POLICY")
+        if std::env::var("TETHER_CLAUDE_POLICY")
             .map(|v| matches!(v.as_str(), "off" | "0" | "false"))
             .unwrap_or(false)
         {
@@ -221,7 +221,7 @@ impl Policy {
                 let reason = if blocked.reason.is_empty() {
                     format!(
                         "Claude Code {version} is blocked by the local version policy. \
-                         Downgrade to {} or newer, or remove the block with `veil claude unblock {version}`.",
+                         Downgrade to {} or newer, or remove the block with `tether claude unblock {version}`.",
                         self.minimum
                     )
                 } else {
@@ -238,7 +238,7 @@ impl Policy {
             return Verdict::Refused {
                 version: Some(version),
                 reason: format!(
-                    "Claude Code {version} is older than the minimum this Veil build supports \
+                    "Claude Code {version} is older than the minimum this Tether build supports \
                      ({minimum}). Upgrade the client; older versions speak a request shape the \
                      gateway cannot translate."
                 ),
@@ -293,7 +293,7 @@ impl Policy {
         self.blocked.len() != before
     }
 
-    /// A short human-readable summary, used by `veil claude status` and the dashboard.
+    /// A short human-readable summary, used by `tether claude status` and the dashboard.
     pub fn summary(&self) -> String {
         if !self.enabled {
             return "disabled (every client version is passed through)".to_string();
@@ -346,7 +346,7 @@ pub const VERSION_HEADERS: &[&str] = &["x-claude-code-version", "x-stainless-pac
 ///
 /// The policy allows such a version through (breaking it outright would be worse), but the user has
 /// to be told, or the warning only ever exists in a log nobody reads. A notice is persisted so
-/// `veil claude status`, the dashboard and `veil status` can all say "you are running ahead of this
+/// `tether claude status`, the dashboard and `tether status` can all say "you are running ahead of this
 /// build; hold the update".
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Notice {
@@ -413,14 +413,14 @@ pub fn save_notices(notices: &[Notice]) {
     }
 }
 
-/// The `claude` executable to interrogate, honouring `VEIL_CLAUDE_BIN` for a non-standard install.
+/// The `claude` executable to interrogate, honouring `TETHER_CLAUDE_BIN` for a non-standard install.
 fn claude_bin() -> String {
-    std::env::var("VEIL_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string())
+    std::env::var("TETHER_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string())
 }
 
 /// A live view of the version policy.
 ///
-/// The policy lives in the state file, which `veil claude hold|block|pin` rewrites. Reading it once
+/// The policy lives in the state file, which `tether claude hold|block|pin` rewrites. Reading it once
 /// at start-up would mean every policy change needs a gateway restart, so a user who blocks a broken
 /// version keeps being served the broken version until they notice. This cell re-reads the file when
 /// its modification time changes, which is one `stat` per request and no parsing in the common case.
@@ -702,8 +702,8 @@ mod tests {
     #[test]
     fn a_missing_claude_binary_is_not_an_error() {
         // The detection runs `claude --version`; on a machine without it the answer is simply
-        // "unknown", which must not panic or block `veil claude status`.
-        let bin = std::env::var("VEIL_CLAUDE_BIN").unwrap_or_default();
+        // "unknown", which must not panic or block `tether claude status`.
+        let bin = std::env::var("TETHER_CLAUDE_BIN").unwrap_or_default();
         if bin.is_empty() {
             // Only meaningful when the environment has no override, so the real lookup path runs.
             let _ = installed_client_version();
@@ -714,7 +714,7 @@ mod tests {
     fn installed_version_parses_a_fake_claude_binary() {
         // A shell script stands in for the CLI: this tests the parsing and the exit-status check
         // without depending on Claude Code being installed.
-        let dir = std::env::temp_dir().join(format!("veil-ver-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tether-ver-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("claude");
         std::fs::write(&path, "#!/bin/sh\necho '2.0.14 (Claude Code)'\n").unwrap();
@@ -725,16 +725,16 @@ mod tests {
             perms.set_mode(0o755);
             std::fs::set_permissions(&path, perms).unwrap();
         }
-        std::env::set_var("VEIL_CLAUDE_BIN", path.to_str().unwrap());
+        std::env::set_var("TETHER_CLAUDE_BIN", path.to_str().unwrap());
         let got = installed_client_version();
-        std::env::remove_var("VEIL_CLAUDE_BIN");
+        std::env::remove_var("TETHER_CLAUDE_BIN");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got.map(|(_, v)| v), Some(Version::new(2, 0, 14)));
     }
 
     #[test]
     fn a_failing_claude_binary_reports_unknown_instead_of_a_bogus_version() {
-        let dir = std::env::temp_dir().join(format!("veil-verfail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tether-verfail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("claude");
         std::fs::write(&path, "#!/bin/sh\necho 'boom' >&2\nexit 1\n").unwrap();
@@ -745,18 +745,18 @@ mod tests {
             perms.set_mode(0o755);
             std::fs::set_permissions(&path, perms).unwrap();
         }
-        std::env::set_var("VEIL_CLAUDE_BIN", path.to_str().unwrap());
+        std::env::set_var("TETHER_CLAUDE_BIN", path.to_str().unwrap());
         let got = installed_client_version();
-        std::env::remove_var("VEIL_CLAUDE_BIN");
+        std::env::remove_var("TETHER_CLAUDE_BIN");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, None);
     }
 
     #[test]
     fn the_policy_cell_picks_up_a_rewritten_state_file() {
-        // `veil claude block` rewrites the state file; a gateway that cached the policy at start-up
+        // `tether claude block` rewrites the state file; a gateway that cached the policy at start-up
         // would keep serving the blocked version. The cell must re-read on a changed mtime.
-        let dir = std::env::temp_dir().join(format!("veil-cell-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tether-cell-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state_path = dir.join("client.toml");
         let write = |blocked: bool| {
@@ -772,7 +772,7 @@ mod tests {
             // Some filesystems have coarse mtime; make the change observable.
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        std::env::set_var("VEIL_CLIENT_STATE", &state_path);
+        std::env::set_var("TETHER_CLIENT_STATE", &state_path);
         write(false);
         let cell = PolicyCell::new(Policy::default());
         assert!(!cell.current().evaluate_raw("2.0.12").refused());
@@ -783,7 +783,7 @@ mod tests {
             "the cell did not reload the rewritten state file"
         );
 
-        std::env::remove_var("VEIL_CLIENT_STATE");
+        std::env::remove_var("TETHER_CLIENT_STATE");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

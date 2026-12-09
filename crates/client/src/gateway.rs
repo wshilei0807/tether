@@ -21,8 +21,8 @@ use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hive_proto::{Frame, Tunnel};
 use serde_json::json;
+use tether_proto::{Frame, Tunnel};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::config::Config;
@@ -43,7 +43,7 @@ pub struct Gateway {
     /// Client versions seen above the tested ceiling, persisted so the warning survives a restart.
     /// A `Mutex` because recording happens on the request path and is a couple of field writes.
     pub held_versions: Arc<std::sync::Mutex<Vec<crate::versions::Notice>>>,
-    /// The version policy, re-read from the state file when `veil claude ...` rewrites it, so a
+    /// The version policy, re-read from the state file when `tether claude ...` rewrites it, so a
     /// policy change takes effect without restarting the gateway.
     pub policy: Arc<crate::versions::PolicyCell>,
 }
@@ -88,7 +88,7 @@ pub async fn serve(gw: Arc<Gateway>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(gw.cfg.bind).await?;
     tracing::info!(addr = %gw.cfg.bind, "local gateway listening");
     println!(
-        "\n  Veil gateway ready on http://{}\n  ANTHROPIC_BASE_URL=http://{}   OPENAI_BASE_URL=http://{}/v1\n",
+        "\n  Tether gateway ready on http://{}\n  ANTHROPIC_BASE_URL=http://{}   OPENAI_BASE_URL=http://{}/v1\n",
         gw.cfg.bind, gw.cfg.bind, gw.cfg.bind
     );
     // Graceful shutdown matters more than it looks: the egress guard may have the provider
@@ -137,7 +137,7 @@ async fn shutdown_signal() {
 }
 
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({"status": "ok", "service": "veil-gateway"}))
+    Json(json!({"status": "ok", "service": "tether-gateway"}))
 }
 
 /// The control panel. One embedded document, no build step, no external assets.
@@ -145,7 +145,7 @@ async fn dashboard() -> axum::response::Html<&'static str> {
     axum::response::Html(crate::tray::DASHBOARD)
 }
 
-/// Live link health. The GUI polls this; `hive status` prints it.
+/// Live link health. The GUI polls this; `tether status` prints it.
 async fn link_status(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     let inflight = gw.inflight.load(std::sync::atomic::Ordering::Relaxed);
     let h = gw.monitor.health(inflight).await;
@@ -188,7 +188,7 @@ async fn link_wake(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     Json(json!({"woke": true, "link": h}))
 }
 
-/// Guard status for a running gateway. `veil guard status` prefers this over a fresh local probe
+/// Guard status for a running gateway. `tether guard status` prefers this over a fresh local probe
 /// because only the serving process knows whether the block is actually installed.
 async fn guard_status(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     Json(serde_json::to_value(gw.monitor.guard_status()).unwrap_or_else(|_| json!({})))
@@ -282,7 +282,7 @@ async fn proxy_inner(gw: Arc<Gateway>, req: Request) -> Response {
     if !gw.cfg.gateway_token.is_empty() {
         let presented = parts
             .headers
-            .get("x-hive-gateway-token")
+            .get("x-tether-gateway-token")
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         if presented != gw.cfg.gateway_token {
@@ -325,14 +325,14 @@ async fn proxy_inner(gw: Arc<Gateway>, req: Request) -> Response {
     }
     if let crate::versions::Verdict::Held { version, tested } = &verdict {
         // Held: let it through, but do not let the warning live only in a log. The first sighting
-        // is persisted so `veil claude status` and the dashboard can tell the user to hold the
+        // is persisted so `tether claude status` and the dashboard can tell the user to hold the
         // update; later sightings just bump the counter.
         let first = gw.record_held_version(version, tested);
         if first {
             tracing::warn!(
                 %path,
                 "Claude Code {version} is newer than this build was tested with ({tested}); \
-                 it is allowed for now, but hold the update until Veil catches up"
+                 it is allowed for now, but hold the update until Tether catches up"
             );
         }
         if let Some(message) = verdict.message() {
@@ -345,7 +345,7 @@ async fn proxy_inner(gw: Arc<Gateway>, req: Request) -> Response {
     if !gw.monitor.enabled().await {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the Veil line is switched off; turn it on to reach the shared node",
+            "the Tether line is switched off; turn it on to reach the shared node",
         );
     }
     // A link the monitor has already declared down will not recover within this request. Failing
@@ -353,7 +353,7 @@ async fn proxy_inner(gw: Arc<Gateway>, req: Request) -> Response {
     if gw.monitor.is_down().await {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            "the Veil line is down; direct provider access is blocked until it recovers",
+            "the Tether line is down; direct provider access is blocked until it recovers",
         );
     }
 
@@ -417,18 +417,18 @@ async fn forward(
     let mut api_version_written = false;
     for (name, value) in parts.headers.iter() {
         let name = name.as_str();
-        if hive_proto::is_hop_by_hop(name) || name.eq_ignore_ascii_case("authorization") {
+        if tether_proto::is_hop_by_hop(name) || name.eq_ignore_ascii_case("authorization") {
             continue;
         }
         // The consumer's own network identity must not reach the provider. This is what keeps the
         // line meaning something: the provider sees the sharing node's egress, never the
         // consumer's address or the proxy chain in front of it.
-        if hive_proto::is_identifying_header(name) || hive_proto::is_internal_header(name) {
+        if tether_proto::is_identifying_header(name) || tether_proto::is_internal_header(name) {
             continue;
         }
         // The gateway's own key is not the upstream key; do not leak it.
         if name.eq_ignore_ascii_case("x-api-key")
-            || name.eq_ignore_ascii_case("x-hive-gateway-token")
+            || name.eq_ignore_ascii_case("x-tether-gateway-token")
         {
             continue;
         }
@@ -453,7 +453,7 @@ async fn forward(
     }
     if !model.is_empty() {
         // The node reports this back for billing.
-        headers.push(("x-hive-model".into(), model.to_string()));
+        headers.push(("x-tether-model".into(), model.to_string()));
     }
 
     tunnel
@@ -507,7 +507,7 @@ async fn forward(
     let mut builder =
         Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
     for (name, value) in resp_headers {
-        if hive_proto::is_hop_by_hop(&name) {
+        if tether_proto::is_hop_by_hop(&name) {
             continue;
         }
         if let (Ok(name), Ok(value)) = (

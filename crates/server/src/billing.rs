@@ -1,8 +1,8 @@
 //! Billing: pricing lookup, ledger writes and balance reconciliation.
 
 use chrono::{DateTime, Utc};
-use hive_proto::Usage;
 use serde_json::{json, Value};
+use tether_proto::Usage;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};

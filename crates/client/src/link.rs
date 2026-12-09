@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use hive_proto::{client_handshake, PeerIdentity, SessionKey, Ticket, Tunnel};
+use tether_proto::{client_handshake, PeerIdentity, SessionKey, Ticket, Tunnel};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::Config;
@@ -67,17 +67,18 @@ pub struct Linker {
 
 impl Linker {
     pub async fn new(cfg: Arc<Config>) -> Result<Self> {
-        let endpoint = hive_proto::client_endpoint()?;
+        let endpoint = tether_proto::client_endpoint()?;
         let identity = PeerIdentity::generate()?;
-        let inbound = hive_proto::server_endpoint(SocketAddr::from(([0, 0, 0, 0], 0)), &identity)?;
+        let inbound =
+            tether_proto::server_endpoint(SocketAddr::from(([0, 0, 0, 0], 0)), &identity)?;
         let port = inbound.local_addr()?.port();
         let mut local_endpoints = Vec::new();
-        if let Some(ip) = std::env::var("HIVE_PUBLIC_IP")
+        if let Some(ip) = std::env::var("TETHER_PUBLIC_IP")
             .ok()
             .filter(|s| !s.is_empty())
         {
             local_endpoints.push(format!("{ip}:{port}"));
-        } else if let Some(mapped) = hive_proto::stun::discover(port).await {
+        } else if let Some(mapped) = tether_proto::stun::discover(port).await {
             local_endpoints.push(mapped.to_string());
         }
         if local_endpoints.is_empty() {
@@ -118,8 +119,8 @@ impl Linker {
                     // session key. Verifying the proof here is what makes the slot safe: without it
                     // any peer that learned the id could redirect the request.
                     if let Ok((mut send, mut recv)) = conn.accept_bi().await {
-                        let (sid, nonce, proof) = match hive_proto::read_frame(&mut recv).await {
-                            Ok(Some(hive_proto::Frame::Hello {
+                        let (sid, nonce, proof) = match tether_proto::read_frame(&mut recv).await {
+                            Ok(Some(tether_proto::Frame::Hello {
                                 sid, nonce, proof, ..
                             })) => (sid, nonce, proof),
                             _ => {
@@ -132,7 +133,7 @@ impl Linker {
                             conn.close(2u32.into(), b"no waiter");
                             return;
                         };
-                        if !key.verify(hive_proto::Role::Node, nonce.as_bytes(), &proof) {
+                        if !key.verify(tether_proto::Role::Node, nonce.as_bytes(), &proof) {
                             tracing::warn!(%sid, "reverse greeting failed proof, dropping");
                             conn.close(3u32.into(), b"bad proof");
                             return;
@@ -241,7 +242,7 @@ impl Linker {
                 self.cfg.handshake_timeout
             ),
         }
-        Ok(Tunnel::new((send, recv), key, hive_proto::Role::Client))
+        Ok(Tunnel::new((send, recv), key, tether_proto::Role::Client))
     }
 
     async fn try_direct(
@@ -263,7 +264,7 @@ impl Linker {
             let key = key.clone();
             let handshake_timeout = self.cfg.handshake_timeout;
             tasks.push(tokio::spawn(async move {
-                let conn = endpoint.connect(addr, hive_proto::PEER_SERVER_NAME)?;
+                let conn = endpoint.connect(addr, tether_proto::PEER_SERVER_NAME)?;
                 let conn = tokio::time::timeout(timeout, conn)
                     .await
                     .map_err(|_| anyhow::anyhow!("connect timeout"))??;
@@ -276,7 +277,7 @@ impl Linker {
                 .map_err(|_| anyhow::anyhow!("greeting timeout"))??;
                 Ok::<_, anyhow::Error>((
                     conn,
-                    Tunnel::new((send, recv), &key, hive_proto::Role::Client),
+                    Tunnel::new((send, recv), &key, tether_proto::Role::Client),
                 ))
             }));
         }
@@ -341,7 +342,7 @@ impl Linker {
                 .map_err(|_| anyhow::anyhow!("greeting timeout after the reverse dial"))??;
                 Ok((
                     conn,
-                    Tunnel::new((send, recv), key, hive_proto::Role::Client),
+                    Tunnel::new((send, recv), key, tether_proto::Role::Client),
                 ))
             }
             _ => {
@@ -379,29 +380,31 @@ impl Linker {
             .send()
             .await;
         let addr = resolve_one(relay).context("relay address is not resolvable")?;
-        let conn = self.endpoint.connect(addr, hive_proto::PEER_SERVER_NAME)?;
+        let conn = self
+            .endpoint
+            .connect(addr, tether_proto::PEER_SERVER_NAME)?;
         let conn = tokio::time::timeout(Duration::from_secs(6), conn)
             .await
             .map_err(|_| anyhow::anyhow!("relay connect timeout"))??;
         // Announce ourselves with a proof of the session key, then wait for the relay to pair us
         // with the node.
         let (mut send, mut recv) = conn.open_bi().await?;
-        let nonce = hive_proto::random_nonce()?;
-        let proof = key.proof(hive_proto::Role::Client, nonce.as_bytes());
-        hive_proto::write_frame(
+        let nonce = tether_proto::random_nonce()?;
+        let proof = key.proof(tether_proto::Role::Client, nonce.as_bytes());
+        tether_proto::write_frame(
             &mut send,
-            &hive_proto::Frame::Hello {
-                v: hive_proto::PROTOCOL_VERSION,
+            &tether_proto::Frame::Hello {
+                v: tether_proto::PROTOCOL_VERSION,
                 sid: ticket.sid.clone(),
-                role: hive_proto::Role::Client,
+                role: tether_proto::Role::Client,
                 nonce,
                 proof,
             },
         )
         .await?;
-        match hive_proto::read_frame(&mut recv).await? {
-            Some(hive_proto::Frame::HelloOk { .. }) => {}
-            Some(hive_proto::Frame::Err { code, message }) => {
+        match tether_proto::read_frame(&mut recv).await? {
+            Some(tether_proto::Frame::HelloOk { .. }) => {}
+            Some(tether_proto::Frame::Err { code, message }) => {
                 self.relay_available
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 anyhow::bail!("relay refused: {code}: {message}")
@@ -417,7 +420,7 @@ impl Linker {
         .map_err(|_| anyhow::anyhow!("greeting timeout over the relay"))??;
         Ok((
             conn,
-            Tunnel::new((send, recv), key, hive_proto::Role::Client),
+            Tunnel::new((send, recv), key, tether_proto::Role::Client),
         ))
     }
 }

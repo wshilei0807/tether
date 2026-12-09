@@ -3,7 +3,7 @@
 //! The control plane is normally reached through a reverse proxy (nginx in `deploy/`), so the TCP
 //! peer is the proxy and the real client is in a header. A header is only trustworthy when the
 //! deployment says so, because anything that can reach the API directly can forge it. That is what
-//! `HIVE_TRUST_PROXY` gates: when it is off, headers are ignored entirely and the socket peer is
+//! `TETHER_TRUST_PROXY` gates: when it is off, headers are ignored entirely and the socket peer is
 //! used.
 //!
 //! When it is on, the *right-most* `X-Forwarded-For` entry is used. A proxy that appends (nginx's

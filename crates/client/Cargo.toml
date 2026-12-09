@@ -1,12 +1,12 @@
 [package]
-name = "hive-client"
+name = "tether-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Veil client: a private Claude/GPT line, always on, backed by a shared peer"
+description = "Tether client: a private Claude/GPT line, always on, backed by a shared peer"
 
 [dependencies]
-hive-proto.workspace = true
+tether-proto.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
@@ -25,5 +25,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [[bin]]
-name = "veil"
+name = "tether"
 path = "src/main.rs"

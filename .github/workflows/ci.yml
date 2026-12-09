@@ -40,13 +40,13 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: hive
-          POSTGRES_PASSWORD: hive
-          POSTGRES_DB: hive
+          POSTGRES_USER: tether
+          POSTGRES_PASSWORD: tether
+          POSTGRES_DB: tether
         ports:
           - 55432:5432
         options: >-
-          --health-cmd "pg_isready -U hive -d hive"
+          --health-cmd "pg_isready -U tether -d tether"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20

@@ -57,7 +57,7 @@ impl SessionKey {
 
     /// Expand the master secret into a sub-key for a named purpose.
     pub fn derive(&self, info: &[u8]) -> [u8; 32] {
-        let salt = hmac::Key::new(hmac::HMAC_SHA256, b"hive/session/v1");
+        let salt = hmac::Key::new(hmac::HMAC_SHA256, b"tether/session/v1");
         // HKDF-Extract
         let prk = hmac::sign(&salt, &self.0);
         // HKDF-Expand for a single 32 byte block
@@ -72,7 +72,7 @@ impl SessionKey {
 
     /// Compute the handshake proof for a role and nonce.
     pub fn proof(&self, role: Role, nonce: &[u8]) -> String {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(b"hive/proof"));
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &self.derive(b"tether/proof"));
         let mut ctx = hmac::Context::with_key(&key);
         ctx.update(match role {
             Role::Node => b"node",
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn derived_keys_are_directional() {
         let key = SessionKey::generate().unwrap();
-        assert_ne!(key.derive(b"hive/c2n"), key.derive(b"hive/n2c"));
-        assert_eq!(key.derive(b"hive/c2n"), key.derive(b"hive/c2n"));
+        assert_ne!(key.derive(b"tether/c2n"), key.derive(b"tether/n2c"));
+        assert_eq!(key.derive(b"tether/c2n"), key.derive(b"tether/c2n"));
     }
 }

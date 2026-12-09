@@ -24,8 +24,8 @@ const TAG: usize = 16;
 
 fn aead_key(key: &SessionKey, dir: Role) -> aead::LessSafeKey {
     let info: &[u8] = match dir {
-        Role::Client => b"hive/c2n",
-        Role::Node => b"hive/n2c",
+        Role::Client => b"tether/c2n",
+        Role::Node => b"tether/n2c",
     };
     let raw = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key.derive(info))
         .expect("32 byte key is always valid for chacha20-poly1305");

@@ -1,15 +1,15 @@
 [Unit]
-Description=Hive sharing agent (hived)
-Documentation=https://github.com/your-org/hive
+Description=Tether sharing agent (tetherd)
+Documentation=https://github.com/your-org/tether
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 # The agent needs to read the credential and reach the provider; it does not need root.
-User=hive
-Group=hive
-ExecStart=/usr/local/bin/hived --config /etc/hive/node.toml
+User=tether
+Group=tether
+ExecStart=/usr/local/bin/tetherd --config /etc/tether/node.toml
 Restart=always
 RestartSec=2s
 # Keep the UDP peer port predictable for firewall rules.
@@ -21,7 +21,7 @@ PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-ReadOnlyPaths=/etc/hive
+ReadOnlyPaths=/etc/tether
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

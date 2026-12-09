@@ -75,7 +75,7 @@ impl LineStatus {
 ///
 /// The values come from the competitor's UI timing (`nS=3e4`, `r$=[0,4e3,15e3]`, `i$=6e4`):
 /// a 30 s main poll, a short backoff ladder while the line is down, and a 60 s slow poll once the
-/// line has been stable. Overridable via `HIVE_HEALTH_INTERVAL_SECS` for debugging.
+/// line has been stable. Overridable via `TETHER_HEALTH_INTERVAL_SECS` for debugging.
 pub mod cadence {
     use std::time::Duration;
 
@@ -140,7 +140,7 @@ pub struct Monitor {
     probe_provider: String,
     probe_model: String,
     interval: Duration,
-    /// True when `HIVE_HEALTH_INTERVAL_SECS` pinned the interval; disables the adaptive cadence.
+    /// True when `TETHER_HEALTH_INTERVAL_SECS` pinned the interval; disables the adaptive cadence.
     interval_pinned: bool,
     state: RwLock<Inner>,
 }
@@ -167,10 +167,10 @@ impl Monitor {
         block_hosts: Vec<String>,
     ) -> Self {
         let probe_provider =
-            std::env::var("HIVE_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".to_string());
+            std::env::var("TETHER_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".to_string());
         let probe_model =
-            std::env::var("HIVE_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".to_string());
-        let pinned = std::env::var("HIVE_HEALTH_INTERVAL_SECS")
+            std::env::var("TETHER_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".to_string());
+        let pinned = std::env::var("TETHER_HEALTH_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok());
         let interval_secs = pinned.unwrap_or(30).clamp(3, 300);
@@ -382,7 +382,7 @@ impl Monitor {
     }
 
     /// The guard's live status. Only the serving process knows whether the block is installed, so
-    /// `veil guard status` reads this through the gateway instead of probing a fresh process.
+    /// `tether guard status` reads this through the gateway instead of probing a fresh process.
     pub fn guard_status(&self) -> GuardStatus {
         self.guard.status()
     }

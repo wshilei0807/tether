@@ -1,4 +1,4 @@
--- Hive control plane schema (PostgreSQL 13+).
+-- Tether control plane schema (PostgreSQL 13+).
 --
 -- The server keeps *no* in-memory state that matters: everything a replica needs is here, so any
 -- number of replicas can sit behind a load balancer and a node or client may reconnect to a

@@ -1,6 +1,6 @@
-//! `hived` – the sharing agent.
+//! `tetherd` – the sharing agent.
 //!
-//! Runs on the machine that owns the Claude/GPT credential and turns it into a Hive node:
+//! Runs on the machine that owns the Claude/GPT credential and turns it into a Tether node:
 //!
 //! 1. Attaches to the control plane over WebSocket with its node token, advertising its public UDP
 //!    endpoints, providers and models.
@@ -25,12 +25,12 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,hived=debug")),
+                .unwrap_or_else(|_| EnvFilter::new("info,tetherd=debug")),
         )
         .with_target(false)
         .init();
 
     let cfg = config::Config::load()?;
-    tracing::info!(server = %cfg.server, node = %cfg.node_id, "starting hived");
+    tracing::info!(server = %cfg.server, node = %cfg.node_id, "starting tetherd");
     agent::run(cfg).await
 }

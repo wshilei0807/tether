@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use hive_proto::{Ticket, Usage};
 use serde::{Deserialize, Serialize};
+use tether_proto::{Ticket, Usage};
 use tokio::sync::mpsc;
 
 /// Messages a node sends to the control plane over its WebSocket.

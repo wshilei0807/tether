@@ -1,6 +1,6 @@
 //! Egress guard — the "kill switch".
 //!
-//! When the Hive link is healthy, provider traffic flows through the local gateway and out over the
+//! When the Tether link is healthy, provider traffic flows through the local gateway and out over the
 //! tunnel. When the link is *not* healthy the user's Claude/GPT client would otherwise silently fall
 //! back to a direct internet connection, which is exactly what sharing a line is meant to avoid.
 //! So the guard blocks direct egress to the provider endpoints for as long as the link is down.
@@ -34,7 +34,7 @@
 //! ```
 //!
 //! `Engaged` also has a `2 × hold_cap` backstop: a stuck tunnel cannot leave the machine offline
-//! forever. Every release records a reason so `veil guard status` can explain what happened.
+//! forever. Every release records a reason so `tether guard status` can explain what happened.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -52,7 +52,7 @@ pub const NFT_TABLE: &str = "hive_guard";
 /// The competitor holds the block across a sleep/wake cycle ("holding until the tunnel is back
 /// (cap %s awake)") so a laptop that wakes on a foreign network cannot leak in the seconds before
 /// the tunnel is re-established. The cap is what keeps a broken tunnel from leaving the machine
-/// offline forever. Override with `HIVE_GUARD_HOLD_CAP_SECS`.
+/// offline forever. Override with `TETHER_GUARD_HOLD_CAP_SECS`.
 pub const DEFAULT_HOLD_CAP: Duration = Duration::from_secs(120);
 
 /// Hosts whose direct egress is blocked while the link is down.
@@ -117,7 +117,7 @@ pub struct GuardStatus {
     pub blocked: usize,
     /// Human readable explanation of the current mode, including any error.
     pub detail: String,
-    /// Lifecycle phase, for the GUI and `veil guard status`.
+    /// Lifecycle phase, for the GUI and `tether guard status`.
     pub phase: GuardPhase,
     /// True when the guard wanted to enforce but could not: traffic is not protected.
     pub unprotected: bool,
@@ -153,7 +153,7 @@ impl Guard {
         let (mode, detail) = if !enforce {
             (
                 GuardMode::Advisory,
-                "disabled by configuration (HIVE_GUARD=off)".to_string(),
+                "disabled by configuration (TETHER_GUARD=off)".to_string(),
             )
         } else if backend == Backend::Unsupported {
             (
@@ -169,7 +169,7 @@ impl Guard {
         } else {
             (GuardMode::Enforcing, "ready".to_string())
         };
-        let hold_cap = std::env::var("HIVE_GUARD_HOLD_CAP_SECS")
+        let hold_cap = std::env::var("TETHER_GUARD_HOLD_CAP_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(Duration::from_secs)
@@ -229,7 +229,7 @@ impl Guard {
     /// Resolve the block list and install the filter. Idempotent: engaging twice re-installs.
     ///
     /// Returns the number of blocked addresses. In advisory mode nothing is installed but the
-    /// resolved list is still recorded, so `veil doctor` can show what *would* be blocked.
+    /// resolved list is still recorded, so `tether doctor` can show what *would* be blocked.
     ///
     /// On failure the guard switches to [`GuardMode::Unprotected`] and logs
     /// `engage failed, reconnect will be unprotected` so the degradation is never silent.
@@ -451,7 +451,7 @@ impl Guard {
                     Err(e) => Err(e),
                 }
             }
-            Backend::Pf => run("pfctl", &["-a", "hive", "-F", "all"]).map(|_| ()),
+            Backend::Pf => run("pfctl", &["-a", "tether", "-F", "all"]).map(|_| ()),
             Backend::Netsh => {
                 // Best effort: remove our rule by name. A missing rule is not an error.
                 match run(
@@ -533,10 +533,10 @@ impl Guard {
         if rules.is_empty() {
             return Err("no addresses to block".to_string());
         }
-        let file = std::env::temp_dir().join("hive-guard.pf.conf");
+        let file = std::env::temp_dir().join("tether-guard.pf.conf");
         std::fs::write(&file, &rules).map_err(|e| format!("cannot write pf rules: {e}"))?;
-        let path = file.to_str().unwrap_or("/tmp/hive-guard.pf.conf");
-        run("pfctl", &["-a", "hive", "-f", path])
+        let path = file.to_str().unwrap_or("/tmp/tether-guard.pf.conf");
+        run("pfctl", &["-a", "tether", "-f", path])
             .map_err(|e| format!("pfctl could not load the anchor (root required): {e}"))?;
         // Loading an anchor only takes effect when pf is enabled.
         run("pfctl", &["-e"]).map_err(|e| format!("pfctl -e failed (root required): {e}"))?;

@@ -3,10 +3,10 @@
 //! A consumer asks for a session; the control plane picks a node, checks the consumer can pay,
 //! generates a random session key, stores the ticket and delivers it to *both* peers. Both peers
 //! then hold the same 32 byte secret, which is what authenticates them to each other (see
-//! `hive_proto::session`). The key never reaches a third party, so the relay cannot read payloads.
+//! `tether_proto::session`). The key never reaches a third party, so the relay cannot read payloads.
 
-use hive_proto::{Policy, SessionKey, Ticket};
 use serde_json::{json, Value};
+use tether_proto::{Policy, SessionKey, Ticket};
 use uuid::Uuid;
 
 use crate::api::nodes;

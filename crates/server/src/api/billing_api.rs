@@ -73,8 +73,8 @@ pub struct TopupReq {
 /// could otherwise mint unlimited credit. Two callers are accepted:
 ///
 /// * an administrator (any target account), and
-/// * a payment provider webhook presenting `x-hive-payment-secret`, matched in constant time
-///   against `HIVE_PAYMENT_SECRET`. Without that variable configured the webhook path is closed.
+/// * a payment provider webhook presenting `x-tether-payment-secret`, matched in constant time
+///   against `TETHER_PAYMENT_SECRET`. Without that variable configured the webhook path is closed.
 ///
 /// The `reference` is the provider's own idempotency key and is scoped per account.
 pub async fn topup(
@@ -128,7 +128,7 @@ fn webhook_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> bool
         return false;
     };
     let presented = headers
-        .get("x-hive-payment-secret")
+        .get("x-tether-payment-secret")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     if presented.is_empty() {

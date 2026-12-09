@@ -1,4 +1,4 @@
-name: hive
+name: tether
 
 # High availability layout:
 #
@@ -14,32 +14,32 @@ name: hive
 # UDP load balancer in front of it (or run a dedicated relay replica, see docs/DEPLOY.md).
 
 x-server-env: &server-env
-  HIVE_DATABASE_URL: postgres://hive:${POSTGRES_PASSWORD:-hive}@postgres:5432/hive
-  HIVE_JWT_SECRET: ${HIVE_JWT_SECRET:?set HIVE_JWT_SECRET in .env}
-  HIVE_HTTP_ADDR: 0.0.0.0:8080
-  HIVE_RELAY_ADDR: 0.0.0.0:4433
-  HIVE_RELAY_PUBLIC: ${HIVE_RELAY_PUBLIC:-relay.example.com:4433}
-  HIVE_DB_POOL: "16"
-  HIVE_OPEN_REGISTRATION: ${HIVE_OPEN_REGISTRATION:-true}
-  HIVE_SIGNUP_CREDIT_MICRO: ${HIVE_SIGNUP_CREDIT_MICRO:-5000000}
-  HIVE_SESSION_TTL: "900"
-  HIVE_RELAY_ENABLED: "true"
-  HIVE_CORS_ORIGINS: ${HIVE_CORS_ORIGINS:-}
-  HIVE_ADMIN_EMAIL: ${HIVE_ADMIN_EMAIL:-}
-  HIVE_TRUST_PROXY: ${HIVE_TRUST_PROXY:-false}
-  HIVE_LOGIN_MAX_FAILURES: ${HIVE_LOGIN_MAX_FAILURES:-3}
-  HIVE_LOGIN_WINDOW_SECONDS: ${HIVE_LOGIN_WINDOW_SECONDS:-900}
-  HIVE_LOGIN_BAN_SECONDS: ${HIVE_LOGIN_BAN_SECONDS:-86400}
-  RUST_LOG: ${RUST_LOG:-info,hive=info}
+  TETHER_DATABASE_URL: postgres://tether:@postgres:5432/tether
+  TETHER_JWT_SECRET: ${TETHER_JWT_SECRET:?set TETHER_JWT_SECRET in .env}
+  TETHER_HTTP_ADDR: 0.0.0.0:8080
+  TETHER_RELAY_ADDR: 0.0.0.0:4433
+  TETHER_RELAY_PUBLIC: ${TETHER_RELAY_PUBLIC:-relay.example.com:4433}
+  TETHER_DB_POOL: "16"
+  TETHER_OPEN_REGISTRATION: ${TETHER_OPEN_REGISTRATION:-true}
+  TETHER_SIGNUP_CREDIT_MICRO: ${TETHER_SIGNUP_CREDIT_MICRO:-5000000}
+  TETHER_SESSION_TTL: "900"
+  TETHER_RELAY_ENABLED: "true"
+  TETHER_CORS_ORIGINS: ${TETHER_CORS_ORIGINS:-}
+  TETHER_ADMIN_EMAIL: ${TETHER_ADMIN_EMAIL:-}
+  TETHER_TRUST_PROXY: ${TETHER_TRUST_PROXY:-false}
+  TETHER_LOGIN_MAX_FAILURES: ${TETHER_LOGIN_MAX_FAILURES:-3}
+  TETHER_LOGIN_WINDOW_SECONDS: ${TETHER_LOGIN_WINDOW_SECONDS:-900}
+  TETHER_LOGIN_BAN_SECONDS: ${TETHER_LOGIN_BAN_SECONDS:-86400}
+  RUST_LOG: ${RUST_LOG:-info,tether=info}
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: hive
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hive}
-      POSTGRES_DB: hive
+      POSTGRES_USER: tether
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tether}
+      POSTGRES_DB: tether
       # Tuned for a small deployment; raise shared_buffers on a real box.
       POSTGRES_INITDB_ARGS: "--data-checksums"
     command:
@@ -55,7 +55,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hive -d hive"]
+      test: ["CMD-SHELL", "pg_isready -U tether -d tether"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -65,7 +65,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.server
-    image: hive-server:latest
+    image: tether-server:latest
     restart: unless-stopped
     environment: *server-env
     depends_on:
@@ -97,11 +97,11 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.server
-    image: hive-server:latest
+    image: tether-server:latest
     restart: unless-stopped
     environment:
       <<: *server-env
-      HIVE_RELAY_ENABLED: "true"
+      TETHER_RELAY_ENABLED: "true"
     ports:
       - "4433:4433/udp"
       - "18081:8080"

@@ -5,16 +5,16 @@
 //! global channel; each replica receives it and delivers to the sockets it owns (or ignores it).
 //! Postgres is already a dependency and notify latency is sub-millisecond on a local socket.
 
-use hive_proto::Ticket;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgListener;
+use tether_proto::Ticket;
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 /// Single channel: the payload names its target, which keeps `LISTEN` static (Postgres channel
 /// names cannot contain wildcards).
-const CHANNEL: &str = "hive_events";
+const CHANNEL: &str = "tether_events";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Envelope {

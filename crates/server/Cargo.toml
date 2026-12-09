@@ -1,12 +1,12 @@
 [package]
-name = "hive-server"
+name = "tether-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hive control plane: accounts, billing, node registry, signalling and relay"
+description = "Tether control plane: accounts, billing, node registry, signalling and relay"
 
 [dependencies]
-hive-proto.workspace = true
+tether-proto.workspace = true
 
 anyhow.workspace = true
 argon2.workspace = true
@@ -36,5 +36,5 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [[bin]]
-name = "hive-server"
+name = "tether-server"
 path = "src/main.rs"

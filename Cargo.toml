@@ -8,7 +8,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-hive-proto = { path = "crates/proto" }
+tether-proto = { path = "crates/proto" }
 
 anyhow = "1"
 argon2 = "0.5"

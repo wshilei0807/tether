@@ -1,14 +1,14 @@
 //! Command line interface for the consuming side.
 //!
 //! ```text
-//! veil login --server https://hive.example.com
-//! veil                     # make sure the always-on client is running
-//! veil daemon status
-//! veil daemon stop         # asks for a typed confirmation first
-//! veil nodes
-//! veil use nd_xxx          # pin a node
-//! veil claude status
-//! veil status
+//! tether login --server https://tether.example.com
+//! tether                     # make sure the always-on client is running
+//! tether daemon status
+//! tether daemon stop         # asks for a typed confirmation first
+//! tether nodes
+//! tether use nd_xxx          # pin a node
+//! tether claude status
+//! tether status
 //! ```
 
 use std::sync::Arc;
@@ -25,7 +25,7 @@ use crate::store::State;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "veil",
+    name = "tether",
     version,
     about = crate::brand::TAGLINE
 )]
@@ -44,11 +44,11 @@ struct Cli {
 enum Command {
     /// Log in to a control plane and store the token.
     Login {
-        #[arg(long, env = "HIVE_SERVER")]
+        #[arg(long, env = "TETHER_SERVER")]
         server: Option<String>,
-        #[arg(long, env = "HIVE_EMAIL")]
+        #[arg(long, env = "TETHER_EMAIL")]
         email: Option<String>,
-        #[arg(long, env = "HIVE_PASSWORD")]
+        #[arg(long, env = "TETHER_PASSWORD")]
         password: Option<String>,
         /// Register instead of logging in.
         #[arg(long)]
@@ -175,7 +175,7 @@ pub async fn run() -> Result<()> {
     let mut state = State::load()?;
     if let Some(port) = cli.port {
         if port != state.port {
-            // Persist the override. Without this, `veil --port 9000` would start a supervisor whose
+            // Persist the override. Without this, `tether --port 9000` would start a supervisor whose
             // gateway still binds the old port from the state file, and the user would be talking to
             // a gateway they did not configure.
             state.port = port;
@@ -193,7 +193,7 @@ pub async fn run() -> Result<()> {
 
     match cli.command {
         None => {
-            // Default: the client is always on. Starting is idempotent, so a bare `veil` is safe.
+            // Default: the client is always on. Starting is idempotent, so a bare `tether` is safe.
             crate::daemon::start()?;
             crate::daemon::print_status();
             Ok(())
@@ -267,7 +267,7 @@ fn claude_cmd(action: ClaudeAction, state: &mut State) -> Result<()> {
                     match policy.evaluate(Some(installed)) {
                         crate::versions::Verdict::Held { version, tested } => println!(
                             "action   {version} is ahead of this build (tested {tested}). \
-                             Hold the update, or run `veil claude hold {version}` once you have \
+                             Hold the update, or run `tether claude hold {version}` once you have \
                              verified it."
                         ),
                         crate::versions::Verdict::Refused { reason, .. } => {
@@ -277,8 +277,8 @@ fn claude_cmd(action: ClaudeAction, state: &mut State) -> Result<()> {
                     }
                 }
                 None => println!(
-                    "installed not found (looked for `{}`; set VEIL_CLAUDE_BIN if it is elsewhere)",
-                    std::env::var("VEIL_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string())
+                    "installed not found (looked for `{}`; set TETHER_CLAUDE_BIN if it is elsewhere)",
+                    std::env::var("TETHER_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string())
                 ),
             }
             // Versions the gateway has seen on the wire, which can differ from the installed one
@@ -293,11 +293,11 @@ fn claude_cmd(action: ClaudeAction, state: &mut State) -> Result<()> {
                         n.version, n.first_seen, n.last_seen, n.requests
                     );
                 }
-                println!("action   hold the client update until Veil catches up");
+                println!("action   hold the client update until Tether catches up");
             }
             // Only evaluate an explicit version. Fabricating `0.0.0` when the user passed nothing
             // produced a scary "refused" line about a version nobody is running.
-            let raw = version.or_else(|| std::env::var("VEIL_CLAUDE_VERSION").ok());
+            let raw = version.or_else(|| std::env::var("TETHER_CLAUDE_VERSION").ok());
             if let Some(raw) = raw {
                 match policy.evaluate_raw(&raw) {
                     crate::versions::Verdict::Supported { version } => {
@@ -399,7 +399,7 @@ async fn login(
 ) -> Result<()> {
     let server = server
         .or_else(|| (!state.server.is_empty()).then(|| state.server.clone()))
-        .context("--server is required (for example --server https://hive.example.com)")?;
+        .context("--server is required (for example --server https://tether.example.com)")?;
     let email = email.context("--email is required")?;
     let password = match password {
         Some(p) => p,
@@ -486,7 +486,7 @@ fn rpassword_fallback() -> Result<String> {
 
 async fn status(state: &State) -> Result<()> {
     if !state.is_logged_in() {
-        println!("not logged in; run `veil login --server <url>`");
+        println!("not logged in; run `tether login --server <url>`");
         return Ok(());
     }
     let resp = http()?
@@ -518,8 +518,8 @@ async fn status(state: &State) -> Result<()> {
     println!("claude   {}", state.claude.summary());
     if state.claude.update_should_be_held() {
         println!(
-            "         a newer Claude Code has been seen; hold the client update until Veil catches \
-             up (`veil claude status`)"
+            "         a newer Claude Code has been seen; hold the client update until Tether catches \
+             up (`tether claude status`)"
         );
     }
     Ok(())
@@ -528,7 +528,7 @@ async fn status(state: &State) -> Result<()> {
 fn daemon_line() -> String {
     match crate::daemon::running_pid() {
         Some(pid) => format!("running (pid {pid})"),
-        None => "not running (run `veil` or `veil daemon start`)".to_string(),
+        None => "not running (run `tether` or `tether daemon start`)".to_string(),
     }
 }
 
@@ -608,7 +608,7 @@ async fn serve(state: State, bind: Option<std::net::SocketAddr>) -> Result<()> {
     if !state.is_logged_in() {
         // `EX_CONFIG`: retrying cannot fix a missing login, so the supervisor must stop rather
         // than restart the gateway forever.
-        eprintln!("not logged in; run `veil login --server <url>`");
+        eprintln!("not logged in; run `tether login --server <url>`");
         std::process::exit(crate::daemon::EXIT_CONFIG);
     }
     let cfg = Arc::new(Config::from_state(state, bind)?);
@@ -621,7 +621,7 @@ async fn serve(state: State, bind: Option<std::net::SocketAddr>) -> Result<()> {
 
     // Egress guard: block direct provider access whenever the link is down, so the user's
     // Claude/GPT client cannot quietly bypass the shared line.
-    let enforce = std::env::var("HIVE_GUARD")
+    let enforce = std::env::var("TETHER_GUARD")
         .map(|v| !matches!(v.as_str(), "off" | "0" | "false"))
         .unwrap_or(true);
     let guard = Arc::new(crate::guard::Guard::new(enforce));
@@ -673,7 +673,7 @@ async fn serve(state: State, bind: Option<std::net::SocketAddr>) -> Result<()> {
 /// The provider hosts whose direct egress is blocked while the link is down.
 ///
 /// Resolution order lives in [`Config::block_hosts`]; this helper exists for the call sites that
-/// have a config and for `veil guard` which builds a throwaway config from the state file.
+/// have a config and for `tether guard` which builds a throwaway config from the state file.
 fn block_hosts_for(cfg: &Config) -> Vec<String> {
     cfg.block_hosts()
 }
@@ -718,12 +718,12 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
         return doctor_json(state, host).await;
     }
 
-    println!("veil {}", env!("CARGO_PKG_VERSION"));
+    println!("tether {}", env!("CARGO_PKG_VERSION"));
     println!("daemon   {}", daemon_line());
     let diag = crate::diagnostics::run_all(host.as_deref()).await;
 
     if !state.is_logged_in() {
-        println!("login    no  (run `veil login --server <url>`)");
+        println!("login    no  (run `tether login --server <url>`)");
         print_diagnostics(&diag);
         return Ok(());
     }
@@ -774,8 +774,8 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
     sessions
         .set_local_endpoints(linker.local_endpoints.clone())
         .await;
-    let provider = std::env::var("HIVE_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".into());
-    let model = std::env::var("HIVE_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".into());
+    let provider = std::env::var("TETHER_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".into());
+    let model = std::env::var("TETHER_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".into());
     let mut last_path = None;
     match sessions.get(&provider, &model).await {
         Ok(ticket) => {
@@ -798,7 +798,7 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
     }
 
     // 3. Guard.
-    let enforce = std::env::var("HIVE_GUARD")
+    let enforce = std::env::var("TETHER_GUARD")
         .map(|v| !matches!(v.as_str(), "off" | "0" | "false"))
         .unwrap_or(true);
     let guard = crate::guard::Guard::new(enforce);
@@ -814,7 +814,7 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
     );
     println!("         {}", st.detail);
     if st.mode == crate::guard::GuardMode::Enforcing {
-        println!("         run `veil guard engage` to block, `veil guard release` to undo");
+        println!("         run `tether guard engage` to block, `tether guard release` to undo");
     }
     // Zone-level coverage is documentation only; showing it makes a missing provider obvious.
     let primary = crate::domains::MINIMAL_PRIMARY
@@ -915,7 +915,7 @@ fn print_diagnostics(diag: &crate::diagnostics::Diagnostics) {
     println!("  conclusion  {}", i.conclusion);
 }
 
-/// Machine readable form of `veil doctor`.
+/// Machine readable form of `tether doctor`.
 async fn doctor_json(state: &State, host: Option<String>) -> Result<()> {
     let diag = crate::diagnostics::run_all(host.as_deref()).await;
     let mut report = serde_json::json!({
@@ -944,7 +944,7 @@ async fn doctor_json(state: &State, host: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// Print the current line status. Unlike `veil doctor` this does not print a whole report; it
+/// Print the current line status. Unlike `tether doctor` this does not print a whole report; it
 /// probes once and shows the four-level status the GUI would show.
 async fn line(state: &State, json: bool) -> Result<()> {
     if !state.is_logged_in() {
@@ -959,7 +959,7 @@ async fn line(state: &State, json: bool) -> Result<()> {
                 }))?
             );
         } else {
-            println!("line     off (not logged in; run `veil login --server <url>`)");
+            println!("line     off (not logged in; run `tether login --server <url>`)");
         }
         return Ok(());
     }
@@ -986,8 +986,8 @@ async fn line(state: &State, json: bool) -> Result<()> {
         .set_local_endpoints(linker.local_endpoints.clone())
         .await;
 
-    let provider = std::env::var("HIVE_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".into());
-    let model = std::env::var("HIVE_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".into());
+    let provider = std::env::var("TETHER_PROBE_PROVIDER").unwrap_or_else(|_| "anthropic".into());
+    let model = std::env::var("TETHER_PROBE_MODEL").unwrap_or_else(|_| "claude-sonnet-4-5".into());
     let started = std::time::Instant::now();
     let (state_now, path, error) = match sessions.get(&provider, &model).await {
         Ok(ticket) => match linker.open(&ticket).await {
@@ -1036,9 +1036,9 @@ async fn line(state: &State, json: bool) -> Result<()> {
 }
 
 async fn guard_cmd(action: GuardAction) -> Result<()> {
-    // Honour `HIVE_GUARD=off` here too, so an operator can dry-run the commands without root and
+    // Honour `TETHER_GUARD=off` here too, so an operator can dry-run the commands without root and
     // without touching the live packet filter.
-    let enforce = std::env::var("HIVE_GUARD")
+    let enforce = std::env::var("TETHER_GUARD")
         .map(|v| !matches!(v.as_str(), "off" | "0" | "false"))
         .unwrap_or(true);
     let guard = crate::guard::Guard::new(enforce);
@@ -1096,7 +1096,7 @@ fn print_guard_status(st: &crate::guard::GuardStatus) {
 }
 
 /// Ask a running gateway for the guard's live status. Returns `None` when nothing is listening,
-/// which is the normal case for a one-shot `veil guard status` on a machine that is not serving.
+/// which is the normal case for a one-shot `tether guard status` on a machine that is not serving.
 async fn live_guard_status(state: &State) -> Option<crate::guard::GuardStatus> {
     let port = state.port;
     let url = format!("http://127.0.0.1:{port}/guard");

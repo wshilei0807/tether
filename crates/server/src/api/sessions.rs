@@ -54,7 +54,7 @@ fn default_provider() -> String {
 pub struct CreateSessionResp {
     /// The complete ticket, including the session key. This travels over TLS and is exactly what
     /// the consumer needs to authenticate itself to the node; never log it.
-    pub ticket: hive_proto::Ticket,
+    pub ticket: tether_proto::Ticket,
     pub balance_micro: i64,
 }
 

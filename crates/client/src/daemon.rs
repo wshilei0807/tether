@@ -1,4 +1,4 @@
-//! The always-on client: a supervisor process (`veild`) that runs the gateway, restarts it when it
+//! The always-on client: a supervisor process (`tetherd`) that runs the gateway, restarts it when it
 //! dies, and keeps the egress guard armed.
 //!
 //! ## Why a separate process
@@ -49,11 +49,11 @@ const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 pub const EXIT_CONFIG: i32 = 78;
 
 pub fn pid_path() -> PathBuf {
-    brand::state_dir().join("veild.pid")
+    brand::state_dir().join("tether.pid")
 }
 
 pub fn log_path() -> PathBuf {
-    brand::state_dir().join("veild.log")
+    brand::state_dir().join("tether.log")
 }
 
 fn ack_path() -> PathBuf {
@@ -101,7 +101,7 @@ fn is_alive(_pid: u32) -> bool {
 /// Start the supervisor in the background. Returns once the pid file exists.
 ///
 /// The supervisor is deliberately not a daemon(3) double-fork: the service managers already run it
-/// detached, and `veil daemon run` keeps a foreground mode for a terminal.
+/// detached, and `tether daemon run` keeps a foreground mode for a terminal.
 pub fn start() -> Result<()> {
     if let Some(pid) = running_pid() {
         println!("{} is already running (pid {pid})", brand::DAEMON);
@@ -115,7 +115,7 @@ pub fn start() -> Result<()> {
     // the README. It is best effort: a failure here must not stop the client from running now.
     ensure_autostart()?;
 
-    let exe = std::env::current_exe().context("cannot find the veil binary")?;
+    let exe = std::env::current_exe().context("cannot find the tether binary")?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -273,7 +273,7 @@ async fn terminate(child: &mut tokio::process::Child) {
 }
 
 /// SIGTERM and SIGINT both count as "the user wants to stop". Ctrl-C must go through the same
-/// confirmation gate as `veil daemon stop`; a second registration is fine because tokio fans out to
+/// confirmation gate as `tether daemon stop`; a second registration is fine because tokio fans out to
 /// every listener.
 #[cfg(unix)]
 struct TermSignal {
@@ -335,8 +335,8 @@ impl Drop for PidGuard {
 ///
 /// A confirmed quit also disables the autostart entry. Stopping only the process would not be a
 /// quit: with `Restart=always` the service manager would start it again within seconds, and after a
-/// reboot the user would find the line back on. Disabling is what makes "I quit" true; `veil` or
-/// `veil daemon start` re-enables it.
+/// reboot the user would find the line back on. Disabling is what makes "I quit" true; `tether` or
+/// `tether daemon start` re-enables it.
 pub fn stop(force: bool) -> Result<()> {
     let Some(pid) = running_pid() else {
         println!("{} is not running", brand::DAEMON);
@@ -382,7 +382,7 @@ fn stop_via_service_manager() {
     match autostart_kind() {
         Autostart::Systemd if autostart_installed() => {
             Command::new("systemctl")
-                .args(["--user", "stop", "veild.service"])
+                .args(["--user", "stop", "tether.service"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -407,7 +407,7 @@ fn disable_autostart() {
     match autostart_kind() {
         Autostart::Systemd => {
             Command::new("systemctl")
-                .args(["--user", "disable", "veild.service"])
+                .args(["--user", "disable", "tether.service"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -474,7 +474,7 @@ pub enum QuitGate {
 
 /// The quit gate's policy, as a pure function.
 ///
-/// `explicit` marks a direct CLI invocation (`veil daemon stop`). Such a call must never slip
+/// `explicit` marks a direct CLI invocation (`tether daemon stop`). Such a call must never slip
 /// through just because stdin is not a terminal — a script has to pass `--force` to mean it.
 /// The supervisor's SIGTERM handler passes `false`, because a service manager stopping the unit is
 /// already a deliberate decision and has nobody to answer a prompt.
@@ -499,7 +499,7 @@ fn confirm_quit(explicit: bool) -> Result<bool> {
         QuitGate::Refuse => {
             eprintln!(
                 "refusing to stop without confirmation on a non-interactive stdin.\n\
-                 Pass `--force` if you really mean it, or set VEIL_ACCEPT_QUIT_RISK=1."
+                 Pass `--force` if you really mean it, or set TETHER_ACCEPT_QUIT_RISK=1."
             );
             Ok(false)
         }
@@ -517,7 +517,7 @@ fn confirm_quit(explicit: bool) -> Result<bool> {
 }
 
 fn accepted_by_env() -> bool {
-    ["VEIL_ACCEPT_QUIT_RISK", "HIVE_ACCEPT_QUIT_RISK"]
+    ["TETHER_ACCEPT_QUIT_RISK", "TETHER_ACCEPT_QUIT_RISK"]
         .iter()
         .any(|var| std::env::var(var).map(|v| v == "1").unwrap_or(false))
 }
@@ -529,7 +529,7 @@ fn record_acknowledgement() -> Result<()> {
     Ok(())
 }
 
-/// What `veil daemon status` prints.
+/// What `tether daemon status` prints.
 pub fn print_status() {
     match running_pid() {
         Some(pid) => {
@@ -545,7 +545,7 @@ pub fn print_status() {
         if autostart_enabled() {
             "installed"
         } else if autostart_installed() {
-            "installed but disabled (a quit turned it off; run `veil` to re-enable)"
+            "installed but disabled (a quit turned it off; run `tether` to re-enable)"
         } else {
             "not installed"
         }
@@ -583,11 +583,11 @@ pub fn install() -> Result<()> {
                     path.display()
                 );
             }
-            // `enable` only: starting is `start`'s job. Enabling with `--now` here made `veil
+            // `enable` only: starting is `start`'s job. Enabling with `--now` here made `tether
             // daemon start` launch a second supervisor (this one), racing the detached one for the
             // port. `enable` is also what a quit undoes, so this is the call that turns it back on.
             let enabled = Command::new("systemctl")
-                .args(["--user", "enable", "veild.service"])
+                .args(["--user", "enable", "tether.service"])
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
@@ -639,7 +639,7 @@ pub fn uninstall() -> Result<()> {
     match autostart_kind() {
         Autostart::Systemd => {
             Command::new("systemctl")
-                .args(["--user", "disable", "--now", "veild.service"])
+                .args(["--user", "disable", "--now", "tether.service"])
                 .status()
                 .ok();
             let path = systemd_unit_path()?;
@@ -704,7 +704,7 @@ fn autostart_enabled() -> bool {
                 return false;
             }
             Command::new("systemctl")
-                .args(["--user", "is-enabled", "veild.service"])
+                .args(["--user", "is-enabled", "tether.service"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
@@ -738,7 +738,7 @@ fn systemd_unit_path() -> Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .context("neither XDG_CONFIG_HOME nor HOME is set")?;
-    Ok(base.join("systemd").join("user").join("veild.service"))
+    Ok(base.join("systemd").join("user").join("tether.service"))
 }
 
 fn launchd_path() -> Result<PathBuf> {
@@ -748,7 +748,7 @@ fn launchd_path() -> Result<PathBuf> {
     Ok(home
         .join("Library")
         .join("LaunchAgents")
-        .join("com.veil.veild.plist"))
+        .join("com.tether.tether.plist"))
 }
 
 fn systemd_unit(exe: &Path) -> String {
@@ -764,7 +764,7 @@ fn systemd_unit(exe: &Path) -> String {
          Restart=always\n\
          RestartSec=5\n\
          # The egress guard needs root to install the packet filter. Without it the client still\n\
-         # works, but the block is advisory; see `veil guard status`.\n\
+         # works, but the block is advisory; see `tether guard status`.\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n",
@@ -780,7 +780,7 @@ fn launchd_plist(exe: &Path) -> String {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.veil.veild</string>
+  <key>Label</key><string>com.tether.tether</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
@@ -817,8 +817,8 @@ mod tests {
 
     #[test]
     fn systemd_unit_points_at_the_daemon_subcommand() {
-        let unit = systemd_unit(Path::new("/usr/local/bin/veil"));
-        assert!(unit.contains("ExecStart=/usr/local/bin/veil daemon run"));
+        let unit = systemd_unit(Path::new("/usr/local/bin/tether"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/tether daemon run"));
         assert!(unit.contains("Restart=always"));
     }
 
@@ -826,12 +826,12 @@ mod tests {
     fn systemd_unit_path_is_a_user_unit() {
         let path = systemd_unit_path().unwrap();
         assert!(path.to_string_lossy().contains("systemd/user"));
-        assert!(path.ends_with("veild.service"));
+        assert!(path.ends_with("tether.service"));
     }
 
     #[test]
     fn launchd_plist_is_well_formed_enough_to_load() {
-        let plist = launchd_plist(Path::new("/usr/local/bin/veil"));
+        let plist = launchd_plist(Path::new("/usr/local/bin/tether"));
         assert!(plist.contains("<key>RunAtLoad</key><true/>"));
         assert!(plist.contains("daemon"));
         // Every opened tag must be closed; a typo here is a silent "service did nothing".
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn a_scripted_cli_stop_must_say_force() {
-        // `echo quit | veil daemon stop` is not consent; `--force` is.
+        // `echo quit | tether daemon stop` is not consent; `--force` is.
         assert_eq!(quit_gate(false, false, true), QuitGate::Refuse);
     }
 

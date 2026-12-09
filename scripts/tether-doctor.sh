@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# veil-doctor.sh — read-only self-check for a Veil client install.
+# tether-doctor.sh — read-only self-check for a Tether client install.
 #
-# Equivalent to `veil doctor` but usable before the binary is on PATH, from a support ticket, or
+# Equivalent to `tether doctor` but usable before the binary is on PATH, from a support ticket, or
 # on a machine where the user cannot log in. It never changes system state: no firewall edits, no
 # DNS changes, no route changes. Every check prints PASS / WARN / FAIL and the script exits non-zero
 # only when a check that should work is broken.
 #
 # Usage:
-#   ./scripts/veil-doctor.sh                 # check the local install
-#   HIVE_SERVER=https://hive.example.com ./scripts/veil-doctor.sh
-#   VEIL_CLIENT_STATE=/etc/veil/client.toml ./scripts/veil-doctor.sh
+#   ./scripts/tether-doctor.sh                 # check the local install
+#   TETHER_SERVER=https://tether.example.com ./scripts/tether-doctor.sh
+#   TETHER_CLIENT_STATE=/etc/tether/client.toml ./scripts/tether-doctor.sh
 #
 # Environment:
-#   VEIL_BIN            path to the veil binary (default: `veil` on PATH, else ./target/release/veil)
-#   HIVE_SERVER         control plane URL to probe when the state file has none
-#   VEIL_CLIENT_STATE   state file (default: $XDG_CONFIG_HOME/veil/client.toml)
-#   HIVE_GUARD_HOSTS    comma separated provider hosts to resolve
-#   HIVE_CURL_TIMEOUT   per-request timeout in seconds (default 5)
+#   TETHER_BIN            path to the tether binary (default: `tether` on PATH, else ./target/release/tether)
+#   TETHER_SERVER         control plane URL to probe when the state file has none
+#   TETHER_CLIENT_STATE   state file (default: $XDG_CONFIG_HOME/tether/client.toml)
+#   TETHER_GUARD_HOSTS    comma separated provider hosts to resolve
+#   TETHER_CURL_TIMEOUT   per-request timeout in seconds (default 5)
 
 set -u
 
-CURL_TIMEOUT="${HIVE_CURL_TIMEOUT:-5}"
+CURL_TIMEOUT="${TETHER_CURL_TIMEOUT:-5}"
 fail=0
 
 pass() { printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
@@ -35,24 +35,24 @@ section() { printf '\n%s\n' "$1"; }
 # ---------------------------------------------------------------------------
 section "binary"
 
-if [ -n "${VEIL_BIN:-}" ] && [ -x "$VEIL_BIN" ]; then
-  BIN="$VEIL_BIN"
-elif [ -n "${HIVE_BIN:-}" ] && [ -x "$HIVE_BIN" ]; then
-  BIN="$HIVE_BIN"
-elif command -v veil >/dev/null 2>&1; then
-  BIN="$(command -v veil)"
-elif [ -x "./target/release/veil" ]; then
-  BIN="./target/release/veil"
-elif [ -x "./target/debug/veil" ]; then
-  BIN="./target/debug/veil"
+if [ -n "${TETHER_BIN:-}" ] && [ -x "$TETHER_BIN" ]; then
+  BIN="$TETHER_BIN"
+elif [ -n "${TETHER_BIN:-}" ] && [ -x "$TETHER_BIN" ]; then
+  BIN="$TETHER_BIN"
+elif command -v tether >/dev/null 2>&1; then
+  BIN="$(command -v tether)"
+elif [ -x "./target/release/tether" ]; then
+  BIN="./target/release/tether"
+elif [ -x "./target/debug/tether" ]; then
+  BIN="./target/debug/tether"
 else
   BIN=""
 fi
 
 if [ -z "$BIN" ]; then
-  bad "veil binary not found (set VEIL_BIN or install it)"
+  bad "tether binary not found (set TETHER_BIN or install it)"
 else
-  pass "veil binary: $BIN"
+  pass "tether binary: $BIN"
   version="$("$BIN" --version 2>/dev/null | head -n1)"
   [ -n "$version" ] && info "$version"
 fi
@@ -62,7 +62,7 @@ fi
 # ---------------------------------------------------------------------------
 section "configuration"
 
-STATE="${VEIL_CLIENT_STATE:-${HIVE_CLIENT_STATE:-${XDG_CONFIG_HOME:-$HOME/.config}/veil/client.toml}}"
+STATE="${TETHER_CLIENT_STATE:-${TETHER_CLIENT_STATE:-${XDG_CONFIG_HOME:-$HOME/.config}/tether/client.toml}}"
 if [ -f "$STATE" ]; then
   pass "state file: $STATE"
   perms="$(stat -c '%a' "$STATE" 2>/dev/null || stat -f '%Lp' "$STATE" 2>/dev/null || echo '?')"
@@ -74,11 +74,11 @@ if [ -f "$STATE" ]; then
   cfg_server="$(sed -n 's/^[[:space:]]*server[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$STATE" | head -n1)"
   [ -n "$cfg_server" ] && info "server: $cfg_server"
 else
-  warn "no state file at $STATE (run \`veil login --server <url>\`)"
+  warn "no state file at $STATE (run \`tether login --server <url>\`)"
   cfg_server=""
 fi
 
-SERVER="${HIVE_SERVER:-${cfg_server:-}}"
+SERVER="${TETHER_SERVER:-${cfg_server:-}}"
 SERVER="${SERVER%/}"
 case "$SERVER" in
   http://*|https://*) : ;;
@@ -131,13 +131,13 @@ if command -v nft >/dev/null 2>&1; then
     info "nftables present; no hive_guard table (guard is released, which is normal)"
   fi
 elif command -v pfctl >/dev/null 2>&1; then
-  if pfctl -a hive -s rules >/dev/null 2>&1; then
-    rules="$(pfctl -a hive -s rules 2>/dev/null)"
+  if pfctl -a tether -s rules >/dev/null 2>&1; then
+    rules="$(pfctl -a tether -s rules 2>/dev/null)"
     if [ -n "$rules" ]; then
-      pass "pf anchor 'hive' has rules"
+      pass "pf anchor 'tether' has rules"
       printf '%s\n' "$rules" | sed -n 's/^[[:space:]]*/        /p' | head -n 12
     else
-      info "pf anchor 'hive' is empty (guard is released, which is normal)"
+      info "pf anchor 'tether' is empty (guard is released, which is normal)"
     fi
   else
     warn "pfctl needs root to read the anchor; re-run with sudo for full detail"
@@ -163,7 +163,7 @@ if [ -r /proc/net/route ]; then
     info "default route interface: $iface"
     case "$iface" in
       tun*|tap*|wg*|utun*|tailscale*|zt*|ppp*)
-        warn "default route is a tunnel ($iface); another VPN may be forwarding Hive traffic"
+        warn "default route is a tunnel ($iface); another VPN may be forwarding Tether traffic"
         ;;
       *)
         pass "default route is not a foreign tunnel ($iface)"
@@ -215,7 +215,7 @@ fi
 # ---------------------------------------------------------------------------
 section "dns"
 
-HOSTS="${HIVE_GUARD_HOSTS:-api.anthropic.com,claude.ai,api.openai.com}"
+HOSTS="${TETHER_GUARD_HOSTS:-api.anthropic.com,claude.ai,api.openai.com}"
 IFS=','
 for host in $HOSTS; do
   host="$(printf '%s' "$host" | tr -d '[:space:]')"

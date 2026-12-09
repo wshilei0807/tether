@@ -50,29 +50,29 @@ impl Config {
         let parse =
             |k: &str, d: &str| -> Result<String> { Ok(env(k).unwrap_or_else(|| d.to_string())) };
         Ok(Self {
-            database_url: env("HIVE_DATABASE_URL").context("HIVE_DATABASE_URL is required")?,
-            http_addr: parse("HIVE_HTTP_ADDR", "0.0.0.0:8080")?
+            database_url: env("TETHER_DATABASE_URL").context("TETHER_DATABASE_URL is required")?,
+            http_addr: parse("TETHER_HTTP_ADDR", "0.0.0.0:8080")?
                 .parse()
-                .context("HIVE_HTTP_ADDR")?,
-            relay_addr: parse("HIVE_RELAY_ADDR", "0.0.0.0:4433")?
+                .context("TETHER_HTTP_ADDR")?,
+            relay_addr: parse("TETHER_RELAY_ADDR", "0.0.0.0:4433")?
                 .parse()
-                .context("HIVE_RELAY_ADDR")?,
-            relay_public: parse("HIVE_RELAY_PUBLIC", "127.0.0.1:4433")?,
-            jwt_secret: env("HIVE_JWT_SECRET").context("HIVE_JWT_SECRET is required")?,
-            jwt_ttl: parse("HIVE_JWT_TTL", "604800")?.parse()?,
-            session_ttl: parse("HIVE_SESSION_TTL", "900")?.parse()?,
-            db_pool: parse("HIVE_DB_POOL", "16")?.parse()?,
-            open_registration: parse("HIVE_OPEN_REGISTRATION", "true")? != "false",
-            signup_credit_micro: parse("HIVE_SIGNUP_CREDIT_MICRO", "5000000")?.parse()?,
-            admin_email: env("HIVE_ADMIN_EMAIL").map(|e| e.trim().to_lowercase()),
-            cors_origins: env("HIVE_CORS_ORIGINS")
+                .context("TETHER_RELAY_ADDR")?,
+            relay_public: parse("TETHER_RELAY_PUBLIC", "127.0.0.1:4433")?,
+            jwt_secret: env("TETHER_JWT_SECRET").context("TETHER_JWT_SECRET is required")?,
+            jwt_ttl: parse("TETHER_JWT_TTL", "604800")?.parse()?,
+            session_ttl: parse("TETHER_SESSION_TTL", "900")?.parse()?,
+            db_pool: parse("TETHER_DB_POOL", "16")?.parse()?,
+            open_registration: parse("TETHER_OPEN_REGISTRATION", "true")? != "false",
+            signup_credit_micro: parse("TETHER_SIGNUP_CREDIT_MICRO", "5000000")?.parse()?,
+            admin_email: env("TETHER_ADMIN_EMAIL").map(|e| e.trim().to_lowercase()),
+            cors_origins: env("TETHER_CORS_ORIGINS")
                 .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
                 .unwrap_or_default(),
-            relay_enabled: parse("HIVE_RELAY_ENABLED", "true")? != "false",
-            payment_secret: env("HIVE_PAYMENT_SECRET"),
+            relay_enabled: parse("TETHER_RELAY_ENABLED", "true")? != "false",
+            payment_secret: env("TETHER_PAYMENT_SECRET"),
             // Off by default: a header is only believable when the deployment guarantees a proxy
             // in front of every request, and the safe failure mode is "use the socket peer".
-            trust_proxy: parse("HIVE_TRUST_PROXY", "false")? != "false",
+            trust_proxy: parse("TETHER_TRUST_PROXY", "false")? != "false",
             login_throttle: crate::login_throttle::Policy::from_env(),
         })
     }

@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use hive_proto::{Frame, Tunnel, Usage, UsageScanner};
 use serde::{Deserialize, Serialize};
+use tether_proto::{Frame, Tunnel, Usage, UsageScanner};
 
 /// How to reach the provider.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -164,13 +164,13 @@ impl ProviderRuntime {
 
         let mut req = self.client.request(method, &url);
         for (k, v) in &head.headers {
-            if hive_proto::is_hop_by_hop(k) {
+            if tether_proto::is_hop_by_hop(k) {
                 continue;
             }
             // The consumer's network identity must not reach the provider. The gateway already
             // strips these, but the node strips them again: the tunnel is reachable by any client
             // that holds a ticket, so the node cannot trust the far end to have done it.
-            if hive_proto::is_identifying_header(k) || hive_proto::is_internal_header(k) {
+            if tether_proto::is_identifying_header(k) || tether_proto::is_internal_header(k) {
                 continue;
             }
             // Never forward a credential the consumer supplied: the node owns the upstream account.
@@ -207,7 +207,7 @@ impl ProviderRuntime {
         let mut headers: Vec<(String, String)> = Vec::with_capacity(8);
         for (k, v) in resp.headers() {
             let name = k.as_str();
-            if hive_proto::is_hop_by_hop(name) || name.eq_ignore_ascii_case("set-cookie") {
+            if tether_proto::is_hop_by_hop(name) || name.eq_ignore_ascii_case("set-cookie") {
                 continue;
             }
             if let Ok(value) = v.to_str() {

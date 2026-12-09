@@ -1,12 +1,12 @@
-# Deploying Hive
+# Deploying Tether
 
 Three moving parts, each independently scalable:
 
 | Component | Binary | Role |
 | --- | --- | --- |
-| Control plane | `hive-server` | Accounts, billing, node registry, session minting, QUIC relay |
-| Sharing agent | `hived` | Runs on the machine that owns a Claude/GPT credential |
-| Consumer client | `veil` | Always-on local Anthropic/OpenAI-compatible gateway on the user's machine |
+| Control plane | `tether-server` | Accounts, billing, node registry, session minting, QUIC relay |
+| Sharing agent | `tetherd` | Runs on the machine that owns a Claude/GPT credential |
+| Consumer client | `tether` | Always-on local Anthropic/OpenAI-compatible gateway on the user's machine |
 
 The control plane is **stateless**. Everything that matters lives in Postgres, so replicas are
 interchangeable and can be added or removed at any time.
@@ -24,26 +24,26 @@ Required environment:
 
 | Variable | Meaning |
 | --- | --- |
-| `HIVE_JWT_SECRET` | HMAC key for bearer tokens. **Identical on every replica.** Generate with `openssl rand -hex 32`. |
+| `TETHER_JWT_SECRET` | HMAC key for bearer tokens. **Identical on every replica.** Generate with `openssl rand -hex 32`. |
 | `POSTGRES_PASSWORD` | Database password. |
 
 Useful optional ones:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HIVE_ADMIN_EMAIL` | – | The account registered with this email becomes `admin`. This is how you bootstrap the first operator; no SQL needed. |
-| `HIVE_OPEN_REGISTRATION` | `true` | Set `false` for an invite-only deployment. |
-| `HIVE_SIGNUP_CREDIT_MICRO` | `5000000` | Welcome credit, in micro-credits (5 credits). |
-| `HIVE_RELAY_PUBLIC` | `relay.example.com:4433` | Public `host:port` of the QUIC relay, handed to peers. |
-| `HIVE_RELAY_ENABLED` | `true` | Set `false` to forbid the relay path entirely (direct-only). |
-| `HIVE_CORS_ORIGINS` | empty | Comma separated origins, for a browser dashboard. Empty allows any origin. |
-| `HIVE_PAYMENT_SECRET` | unset | Secret a payment provider presents as `x-hive-payment-secret` on `POST /api/v1/billing/topup`. When unset, that path is closed and only administrators can credit an account. |
-| `HIVE_TRUST_PROXY` | `false` | Believe `X-Forwarded-For` / `X-Real-IP` when deciding a request's source address. Set it to `true` when every request passes through the bundled nginx (or any proxy that appends the address); leave it off when the API is directly reachable, otherwise a client can forge its address. |
-| `HIVE_LOGIN_MAX_FAILURES` | `3` | Failed sign-ins from one source inside the window before that source is banned. |
-| `HIVE_LOGIN_WINDOW_SECONDS` | `900` | How long a failure keeps counting. An occasional typo days apart never accumulates into a ban. |
-| `HIVE_LOGIN_BAN_SECONDS` | `86400` | Ban length, counted from the failure that tripped it. |
-| `HIVE_DB_POOL` | `16` | Postgres connections per replica. Keep `replicas × HIVE_DB_POOL` below `max_connections`. |
-| `HIVE_SESSION_TTL` | `900` | Default session lifetime in seconds, used when a node does not override it. |
+| `TETHER_ADMIN_EMAIL` | – | The account registered with this email becomes `admin`. This is how you bootstrap the first operator; no SQL needed. |
+| `TETHER_OPEN_REGISTRATION` | `true` | Set `false` for an invite-only deployment. |
+| `TETHER_SIGNUP_CREDIT_MICRO` | `5000000` | Welcome credit, in micro-credits (5 credits). |
+| `TETHER_RELAY_PUBLIC` | `relay.example.com:4433` | Public `host:port` of the QUIC relay, handed to peers. |
+| `TETHER_RELAY_ENABLED` | `true` | Set `false` to forbid the relay path entirely (direct-only). |
+| `TETHER_CORS_ORIGINS` | empty | Comma separated origins, for a browser dashboard. Empty allows any origin. |
+| `TETHER_PAYMENT_SECRET` | unset | Secret a payment provider presents as `x-tether-payment-secret` on `POST /api/v1/billing/topup`. When unset, that path is closed and only administrators can credit an account. |
+| `TETHER_TRUST_PROXY` | `false` | Believe `X-Forwarded-For` / `X-Real-IP` when deciding a request's source address. Set it to `true` when every request passes through the bundled nginx (or any proxy that appends the address); leave it off when the API is directly reachable, otherwise a client can forge its address. |
+| `TETHER_LOGIN_MAX_FAILURES` | `3` | Failed sign-ins from one source inside the window before that source is banned. |
+| `TETHER_LOGIN_WINDOW_SECONDS` | `900` | How long a failure keeps counting. An occasional typo days apart never accumulates into a ban. |
+| `TETHER_LOGIN_BAN_SECONDS` | `86400` | Ban length, counted from the failure that tripped it. |
+| `TETHER_DB_POOL` | `16` | Postgres connections per replica. Keep `replicas × TETHER_DB_POOL` below `max_connections`. |
+| `TETHER_SESSION_TTL` | `900` | Default session lifetime in seconds, used when a node does not override it. |
 
 Health probes:
 
@@ -53,8 +53,8 @@ Health probes:
 ### Sign-in throttling
 
 Failed logins are counted per source address in Postgres (`login_throttle`), so the limit is shared
-by every replica and survives a restart. After `HIVE_LOGIN_MAX_FAILURES` failures inside
-`HIVE_LOGIN_WINDOW_SECONDS` the source is banned for `HIVE_LOGIN_BAN_SECONDS`; the endpoint then
+by every replica and survives a restart. After `TETHER_LOGIN_MAX_FAILURES` failures inside
+`TETHER_LOGIN_WINDOW_SECONDS` the source is banned for `TETHER_LOGIN_BAN_SECONDS`; the endpoint then
 answers `429` with a `Retry-After` header, checked *before* the password is verified so a banned
 source cannot keep using it as an oracle. A successful sign-in clears the counter, and a correct
 password for a suspended account still counts as a success.
@@ -65,10 +65,10 @@ Expired rows are swept every 30 seconds.
 To lift a ban by hand (the documented escape hatch when an operator locks themselves out):
 
 ```bash
-docker compose exec postgres psql -U hive -d hive -c "DELETE FROM login_throttle WHERE ip = '203.0.113.9'"
+docker compose exec postgres psql -U tether -d tether -c "DELETE FROM login_throttle WHERE ip = '203.0.113.9'"
 ```
 
-Set `HIVE_TRUST_PROXY=true` only when a proxy that appends the address sits in front of every
+Set `TETHER_TRUST_PROXY=true` only when a proxy that appends the address sits in front of every
 request (the bundled nginx does). With it off, the socket peer is used and a forged header is
 ignored.
 
@@ -79,12 +79,12 @@ The compose file runs two API replicas behind nginx, plus a dedicated relay repl
 * **API replicas** share nothing in memory. Sessions, balances and node state are in Postgres.
 * **Session tickets** are minted by whichever replica handles the request and delivered to the
   node even if the node's WebSocket is on a *different* replica, via Postgres `LISTEN`/`NOTIFY`
-  on the `hive_events` channel. `scripts/e2e.sh` exercises exactly this: the node attaches to
+  on the `tether_events` channel. `scripts/e2e.sh` exercises exactly this: the node attaches to
   replica A, the consumer is pointed at replica B, and a full request must still succeed.
 * **WebSockets** are long lived and pinned by the load balancer. If a replica dies, its nodes and
   clients reconnect to a healthy one; nothing but the in-flight socket is lost.
 * **Postgres** is the single point of failure. For a real deployment use a managed instance or a
-  streaming replica with automated failover; `HIVE_DATABASE_URL` can point at a failover endpoint.
+  streaming replica with automated failover; `TETHER_DATABASE_URL` can point at a failover endpoint.
 
 Scale the API tier with `docker compose up -d --scale server=N`. Keep exactly one relay replica per
 public UDP address, or put an L4 UDP load balancer in front of several.
@@ -94,8 +94,8 @@ The compose file's `deploy.replicas` is honoured by Docker Compose (verified wit
 
 ### Tuning
 
-`HIVE_DB_POOL` (default 16) is the per-replica connection ceiling. Keep
-`replicas × HIVE_DB_POOL` below Postgres `max_connections` (200 in the shipped config), leaving
+`TETHER_DB_POOL` (default 16) is the per-replica connection ceiling. Keep
+`replicas × TETHER_DB_POOL` below Postgres `max_connections` (200 in the shipped config), leaving
 headroom for migrations and operators.
 
 ### Client-side timeouts
@@ -105,26 +105,26 @@ clear error rather than a hung request. All three are environment variables on t
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `HIVE_DIRECT_TIMEOUT_MS` | `2500` | How long a direct QUIC connect may take before the next path in the ladder is tried. |
-| `HIVE_HANDSHAKE_TIMEOUT_SECS` | `10` | Deadline for the session greeting on any path. A timeout falls through to the next path. |
-| `HIVE_RESPONSE_HEAD_TIMEOUT_SECS` | `300` | Ceiling on waiting for the response head; generous because a non-streaming completion can legitimately be slow. |
+| `TETHER_DIRECT_TIMEOUT_MS` | `2500` | How long a direct QUIC connect may take before the next path in the ladder is tried. |
+| `TETHER_HANDSHAKE_TIMEOUT_SECS` | `10` | Deadline for the session greeting on any path. A timeout falls through to the next path. |
+| `TETHER_RESPONSE_HEAD_TIMEOUT_SECS` | `300` | Ceiling on waiting for the response head; generous because a non-streaming completion can legitimately be slow. |
 
 ## 3. Register a sharing node
 
 The owner logs in, then creates a node. The token is shown once.
 
 ```bash
-veil login --server https://hive.example.com --email owner@example.com --password '...'
+tether login --server https://tether.example.com --email owner@example.com --password '...'
 # create the node record (dashboard or API)
-curl -X POST https://hive.example.com/api/v1/nodes \
+curl -X POST https://tether.example.com/api/v1/nodes \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"name":"office-mac","share_mode":"open","markup_micro":0}'
 ```
 
-Then on the machine that owns the credential, write `/etc/hive/node.toml`:
+Then on the machine that owns the credential, write `/etc/tether/node.toml`:
 
 ```toml
-server = "https://hive.example.com"
+server = "https://tether.example.com"
 node_id = "nd_xxxxxxxxxxxx"
 token   = "<node_token from the create response>"
 listen_port = 4433
@@ -154,7 +154,7 @@ args = ["-p", "--model", "{model}"]
 Run it:
 
 ```bash
-hived --config /etc/hive/node.toml        # systemd unit in deploy/hived.service
+tetherd --config /etc/tether/node.toml        # systemd unit in deploy/tetherd.service
 ```
 
 The node advertises its public UDP endpoints on every heartbeat. Consumers reach it directly when
@@ -162,16 +162,16 @@ possible; otherwise the reverse punch or the relay is used.
 
 ## 4. Consume a shared model
 
-The client product is **Veil** (`veil`), and it is always on: `veild` supervises the gateway, restarts
+The client product is **Tether** (`tether`), and it is always on: `tetherd` supervises the gateway, restarts
 it after a crash, and reinstalls the egress guard. You do not start it per session.
 
 ```bash
-veil login --server https://hive.example.com
-veil nodes                 # see who is online
-veil use nd_xxxxxxxxxxxx   # optional pin
-veil daemon install        # autostart + start now (systemd --user / LaunchAgent / HKCU Run)
-veil daemon status
-veil daemon logs           # tail the supervisor log
+tether login --server https://tether.example.com
+tether nodes                 # see who is online
+tether use nd_xxxxxxxxxxxx   # optional pin
+tether daemon install        # autostart + start now (systemd --user / LaunchAgent / HKCU Run)
+tether daemon status
+tether daemon logs           # tail the supervisor log
 ```
 
 Point any tool at it:
@@ -181,15 +181,15 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
 OPENAI_BASE_URL=http://127.0.0.1:8787/v1 codex
 ```
 
-`veil probe` prints which path a request would take (direct, reverse or relay) without sending one.
+`tether probe` prints which path a request would take (direct, reverse or relay) without sending one.
 
 ### Leaving the line
 
-The client is designed not to be left by accident. `veil daemon stop` and `Ctrl-C` on the
+The client is designed not to be left by accident. `tether daemon stop` and `Ctrl-C` on the
 supervisor both print the risk and require the word `quit` typed out; the acknowledgement is
 recorded in the state directory. `--force` (or a service-manager SIGTERM with no terminal) skips the
 prompt for scripts. If you quit and a provider account is restricted afterwards, that is the
-consequence of leaving the line, not something Veil can undo.
+consequence of leaving the line, not something Tether can undo.
 
 ### Claude Code versions
 
@@ -197,16 +197,16 @@ Provider client binaries change their request shape between releases, so the gat
 explicit policy rather than breaking silently on an auto-update:
 
 ```bash
-veil claude status                 # what is accepted, held, blocked
-veil claude hold 2.1.3             # mark 2.1.3 as tested (stops the "hold the update" warning)
-veil claude block 2.0.12 --reason "dropped the system field"
-veil claude unblock 2.0.12
-veil claude pin 2023-06-01         # rewrite anthropic-version for old clients
-veil claude off                    # pass every version through (debugging only)
+tether claude status                 # what is accepted, held, blocked
+tether claude hold 2.1.3             # mark 2.1.3 as tested (stops the "hold the update" warning)
+tether claude block 2.0.12 --reason "dropped the system field"
+tether claude unblock 2.0.12
+tether claude pin 2023-06-01         # rewrite anthropic-version for old clients
+tether claude off                    # pass every version through (debugging only)
 ```
 
 Versions above the tested ceiling are allowed but reported as *held*: the log tells you to hold the
-update until Veil catches up. Versions below the minimum or explicitly blocked are refused with an
+update until Tether catches up. Versions below the minimum or explicitly blocked are refused with an
 explanation, which is clearer than a tunnel error. The policy lives in the client state file, so it
 survives upgrades.
 
@@ -222,7 +222,7 @@ survives upgrades.
 * A node owner can set `markup_micro` (credits per million tokens). The markup is charged to the
   consumer and credited to the owner as a `share_income` ledger entry.
 * Top-ups: `POST /api/v1/billing/topup` with `{"amount": 10, "reference": "invoice-123"}`. Only an
-  administrator, or a payment webhook presenting the configured `HIVE_PAYMENT_SECRET`, may credit an
+  administrator, or a payment webhook presenting the configured `TETHER_PAYMENT_SECRET`, may credit an
   account; an ordinary user cannot mint credit. The `reference` is the provider's idempotency key,
   scoped per account, so a retried webhook credits once.
 

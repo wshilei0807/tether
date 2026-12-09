@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use hive_proto::Ticket;
 use serde::Deserialize;
+use tether_proto::Ticket;
 use tokio::sync::Mutex;
 
 use crate::config::Config;
