@@ -158,10 +158,15 @@ impl Linker {
     pub async fn open_with(&self, ticket: &Ticket, fresh: bool) -> Result<(Tunnel, Path)> {
         let key = ticket.session_key()?;
 
-        if !self.cfg.force_relay {
-            // Reuse a live connection to the same node when possible.
-            if !fresh {
-                if let Some((conn, path)) = self.cached(&ticket.node).await {
+        // Reuse a live connection to the same node when possible. This runs even when the relay is
+        // forced: a forced-relay link *is* a relay link, so reusing it is correct, and skipping it
+        // would make every request re-join the relay rendezvous. The rendezvous table holds one
+        // waiting half per session, so two concurrent joins (a health probe and a real request)
+        // would overwrite each other and orphan one stream — the request that lost would hang until
+        // its timeout. Only a cached link on a path the caller has ruled out is skipped.
+        if !fresh {
+            if let Some((conn, path)) = self.cached(&ticket.node).await {
+                if !(self.cfg.force_relay && path != Path::Relay) {
                     match self.open_stream(&conn, ticket, &key).await {
                         Ok(tunnel) => return Ok((tunnel, path)),
                         Err(e) => {
@@ -171,7 +176,9 @@ impl Linker {
                     }
                 }
             }
+        }
 
+        if !self.cfg.force_relay {
             // Direct attempt.
             match self.try_direct(ticket, &key).await {
                 Ok((conn, tunnel)) => {

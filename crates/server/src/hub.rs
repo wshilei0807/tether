@@ -137,13 +137,19 @@ pub struct NodeHandle {
 pub struct NodeHub {
     nodes: Mutex<HashMap<String, std::sync::Arc<NodeHandle>>>,
     clients: Mutex<HashMap<String, mpsc::Sender<ClientPush>>>,
-    /// Relay rendezvous: session id -> waiting half.
+    /// Relay rendezvous: session id -> halves waiting for a partner.
+    ///
+    /// A slot holds a *queue* per role, not a single connection. Two consumers can legitimately ask
+    /// for the same session at once (a health probe and a real request, or two tools sharing the
+    /// client), and a node may join once per request. Replacing a waiting half instead of queueing it
+    /// would orphan the replaced connection: its peer never arrives, and the stream that owns it hangs
+    /// until timeout. Queuing pairs each client with a distinct node half, in arrival order.
     relay: Mutex<HashMap<String, RelaySlot>>,
 }
 
 pub struct RelaySlot {
-    pub node_conn: Option<RelayHalf>,
-    pub client_conn: Option<RelayHalf>,
+    pub node_conns: Vec<RelayHalf>,
+    pub client_conns: Vec<RelayHalf>,
     pub created: Instant,
 }
 
@@ -208,8 +214,12 @@ impl NodeHub {
         false
     }
 
-    /// Register one half of a relay session. Returns the peer connection when both halves are
-    /// present, at which point the caller starts piping bytes.
+    /// Register one half of a relay session. Returns the peer connection when a partner is already
+    /// waiting, at which point the caller starts piping bytes between the two.
+    ///
+    /// Halves are queued per role and paired in arrival order (see [`NodeHub::relay`] for why a
+    /// single slot would orphan a concurrent join). A slot is removed only when both queues are empty,
+    /// so a burst of joins leaves no half behind.
     pub fn relay_join(
         &self,
         sid: &str,
@@ -218,30 +228,82 @@ impl NodeHub {
     ) -> Option<(quinn::Connection, quinn::Connection)> {
         let mut map = self.relay.lock().unwrap();
         let slot = map.entry(sid.to_string()).or_insert_with(|| RelaySlot {
-            node_conn: None,
-            client_conn: None,
+            node_conns: Vec::new(),
+            client_conns: Vec::new(),
             created: Instant::now(),
         });
-        let half = RelayHalf { conn };
-        if is_node {
-            if let Some(peer) = slot.client_conn.take() {
-                map.remove(sid);
-                return Some((half.conn, peer.conn));
-            }
-            slot.node_conn = Some(half);
-        } else {
-            if let Some(peer) = slot.node_conn.take() {
-                map.remove(sid);
-                return Some((peer.conn, half.conn));
-            }
-            slot.client_conn = Some(half);
+        let paired = pair_half(
+            &mut slot.node_conns,
+            &mut slot.client_conns,
+            is_node,
+            RelayHalf { conn },
+        );
+        if slot.node_conns.is_empty() && slot.client_conns.is_empty() {
+            map.remove(sid);
         }
-        None
+        paired.map(|(node, client)| (node.conn, client.conn))
     }
 
     /// Drop rendezvous entries that were never completed.
     pub fn sweep_relay(&self, older_than: std::time::Duration) {
         let mut map = self.relay.lock().unwrap();
         map.retain(|_, slot| slot.created.elapsed() < older_than);
+    }
+}
+
+/// Pair one arriving half with the longest-waiting opposite half, or queue it.
+///
+/// Returns the (node, client) pair when a partner was waiting, or `None` when the half is queued.
+/// Generic over the half so the ordering rule is testable without a QUIC connection: a regression
+/// here silently orphans a stream instead of failing loudly.
+fn pair_half<T>(
+    node_conns: &mut Vec<T>,
+    client_conns: &mut Vec<T>,
+    is_node: bool,
+    half: T,
+) -> Option<(T, T)> {
+    let (mine, theirs) = if is_node {
+        (node_conns, client_conns)
+    } else {
+        (client_conns, node_conns)
+    };
+    if theirs.is_empty() {
+        mine.push(half);
+        return None;
+    }
+    // Pair with the longest-waiting partner so arrival order is preserved.
+    let peer = theirs.remove(0);
+    Some(if is_node { (half, peer) } else { (peer, half) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pair_half;
+
+    /// A lone half waits, and its partner pairs with it in the correct role order.
+    #[test]
+    fn a_lone_half_waits_for_its_partner() {
+        let (mut n, mut c): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+        assert!(pair_half(&mut n, &mut c, false, 1).is_none());
+        assert_eq!(c, vec![1]);
+        assert!(n.is_empty());
+        let (node, client) = pair_half(&mut n, &mut c, true, 2).expect("client was waiting");
+        assert_eq!((node, client), (2, 1));
+        assert!(n.is_empty() && c.is_empty());
+    }
+
+    /// Two clients racing the same session must each get their own node half. A single-slot table
+    /// would replace the first client and orphan its stream, which is the bug this guards.
+    #[test]
+    fn concurrent_clients_each_pair_with_a_distinct_node_half() {
+        let (mut n, mut c): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
+        assert!(pair_half(&mut n, &mut c, false, 10).is_none());
+        assert!(pair_half(&mut n, &mut c, false, 11).is_none());
+        assert_eq!(c, vec![10, 11], "both clients are queued, none overwritten");
+        let first = pair_half(&mut n, &mut c, true, 20).expect("first client pairs");
+        let second = pair_half(&mut n, &mut c, true, 21).expect("second client pairs");
+        assert_eq!(first, (20, 10), "arrival order is preserved");
+        assert_eq!(second, (21, 11));
+        assert!(n.is_empty() && c.is_empty());
     }
 }
