@@ -94,13 +94,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # Flatten the per-target directories, otherwise a pattern like artifacts/*.tar.gz matches
+          # nothing and the release step fails with "does not match any files".
+          merge-multiple: true
 
       # One merged checksum file over everything that will be attached, because two per-target
       # files would overwrite each other and a downloader needs a single file to verify against.
       - name: Merge checksums
         run: |
+          set -euo pipefail
           cd artifacts
-          cat */SHA256SUMS | sort -k2 > SHA256SUMS
+          ls -l
+          # Each target ships the same file name for its own SHA256SUMS, so with merged downloads
+          # the last one wins. Recompute one file over everything that will be attached instead of
+          # trusting a partial one.
+          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
           cat SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
