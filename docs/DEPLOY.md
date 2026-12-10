@@ -261,3 +261,19 @@ Release workflow, which names its artefacts `tether-<version>-<target>` from tha
 that hard-codes an older number will hand out a 404. The three links to check after a release are the
 two archives and `SHA256SUMS`; `sha256sum -c SHA256SUMS` in the download directory is the quickest
 verification that the page and the files agree.
+
+### Redeploying the host-nginx shape
+
+Use `scripts/deploy-host-nginx.sh`, not a bare `docker compose up -d`. Compose compares the compose
+*configuration* rather than the image contents, so after rebuilding `tether-server:latest` from new
+source it decides there is nothing to do and the old container keeps running. The deployment then
+looks healthy while serving the previous build. The script rebuilds, refuses the image if it cannot
+answer `--version`, recreates only the services whose running image id differs from the new one, and
+then asserts each recreated service is healthy and `/readyz` reports `"status":"ready"`:
+
+```bash
+cd deploy
+cp .env.example .env       # once; set TETHER_JWT_SECRET and POSTGRES_PASSWORD
+../scripts/deploy-host-nginx.sh
+# SKIP_BUILD=1 ../scripts/deploy-host-nginx.sh   # recreate against the current image only
+```
