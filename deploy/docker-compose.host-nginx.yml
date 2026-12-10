@@ -1,0 +1,120 @@
+name: tether
+
+# Single-host deployment behind an *existing* host nginx.
+#
+# Why this file exists next to `docker-compose.yml`:
+#
+# * `docker-compose.yml` is the HA shape: N replicas, its own nginx load balancer, published on
+#   8080/8443. That is the right thing on a box where the bundle owns the front door.
+# * Here the front door is already taken: the host nginx terminates TLS for other sites on 80/443.
+#   So the API publishes a single loopback port and the host nginx proxies to it.
+# * Only *one* proxy may be trusted for `X-Forwarded-For`. With the bundled nginx in front of the
+#   host nginx there are two appenders, and the right-most (the inner proxy's own address) wins —
+#   every request would then share one login-throttle key. One proxy in the chain is not a
+#   simplification, it is what makes the throttle key correct.
+# * The relay port is UDP and cannot go through an HTTP proxy, so it is published directly.
+#
+# Scale the API by editing the published port and running another replica by hand; automatic
+# `--scale` needs an L4 balancer, which is what `docker-compose.yml` is for.
+
+x-server-env: &server-env
+  TETHER_DATABASE_URL: postgres://tether:${POSTGRES_PASSWORD:-tether}@postgres:5432/tether
+  TETHER_JWT_SECRET: ${TETHER_JWT_SECRET:?set TETHER_JWT_SECRET in .env}
+  TETHER_HTTP_ADDR: 0.0.0.0:8080
+  TETHER_RELAY_ADDR: 0.0.0.0:4433
+  TETHER_RELAY_PUBLIC: ${TETHER_RELAY_PUBLIC:-tether.example.com:4433}
+  TETHER_DB_POOL: "16"
+  TETHER_OPEN_REGISTRATION: ${TETHER_OPEN_REGISTRATION:-false}
+  TETHER_SIGNUP_CREDIT_MICRO: ${TETHER_SIGNUP_CREDIT_MICRO:-5000000}
+  TETHER_SESSION_TTL: "900"
+  TETHER_RELAY_ENABLED: "true"
+  TETHER_CORS_ORIGINS: ${TETHER_CORS_ORIGINS:-}
+  TETHER_ADMIN_EMAIL: ${TETHER_ADMIN_EMAIL:-}
+  # Exactly one proxy (the host nginx) appends the address, so believing it is correct here.
+  TETHER_TRUST_PROXY: "true"
+  TETHER_LOGIN_MAX_FAILURES: ${TETHER_LOGIN_MAX_FAILURES:-3}
+  TETHER_LOGIN_WINDOW_SECONDS: ${TETHER_LOGIN_WINDOW_SECONDS:-900}
+  TETHER_LOGIN_BAN_SECONDS: ${TETHER_LOGIN_BAN_SECONDS:-86400}
+  RUST_LOG: ${RUST_LOG:-info,tether=info}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tether
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tether}
+      POSTGRES_DB: tether
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - synchronous_commit=local
+      - -c
+      - wal_level=replica
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tether -d tether"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: tether-server:latest
+    restart: unless-stopped
+    environment: *server-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Loopback only: the host nginx is the only thing that should reach this.
+    ports:
+      - "127.0.0.1:${API_PORT:-18088}:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # The QUIC relay. Same image, different job: it pairs peers that could not punch through.
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: tether-server:latest
+    restart: unless-stopped
+    environment:
+      <<: *server-env
+      TETHER_RELAY_ENABLED: "true"
+    ports:
+      - "${RELAY_PORT:-4433}:4433/udp"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pgdata:
