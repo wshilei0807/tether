@@ -61,9 +61,6 @@ pub fn state_path() -> PathBuf {
     if let Ok(path) = std::env::var("TETHER_CLIENT_STATE") {
         return PathBuf::from(path);
     }
-    if let Ok(path) = std::env::var("TETHER_CLIENT_STATE") {
-        return PathBuf::from(path);
-    }
     crate::brand::config_dir().join("client.toml")
 }
 

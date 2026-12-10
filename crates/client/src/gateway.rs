@@ -217,6 +217,17 @@ async fn guard_status(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value>
     Json(serde_json::to_value(gw.monitor.guard_status()).unwrap_or_else(|_| json!({})))
 }
 
+/// The URL a user should point their tool at. Loopback binds are rewritten to `127.0.0.1` so the
+/// dashboard shows a connectable address even when the gateway bound `0.0.0.0` or `::`.
+fn gateway_url(bind: std::net::SocketAddr) -> String {
+    let host = match bind.ip() {
+        std::net::IpAddr::V4(v4) if v4.is_unspecified() => "127.0.0.1".to_string(),
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() => "127.0.0.1".to_string(),
+        ip => ip.to_string(),
+    };
+    format!("http://{host}:{}", bind.port())
+}
+
 async fn status(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     let path = *gw.last_path.lock().unwrap();
     let inflight = gw.inflight.load(std::sync::atomic::Ordering::Relaxed);
@@ -224,6 +235,10 @@ async fn status(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     let held: Vec<crate::versions::Notice> = gw.held_versions.lock().unwrap().clone();
     Json(json!({
         "server": gw.cfg.state.base_url(),
+        // The address the dashboard should tell the user to point their tools at. Reporting it
+        // avoids hardcoding a port in the page: `--port` and the state file both change it, and a
+        // page that lies about the port is worse than no page.
+        "gateway": gateway_url(gw.cfg.bind),
         "account": gw.cfg.state.account,
         "email": gw.cfg.state.email,
         "node": gw.cfg.state.node,
