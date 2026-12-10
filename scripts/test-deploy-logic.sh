@@ -43,28 +43,49 @@ done
 
 echo "== publish-site: refuses archives that are not the release =="
 # A local build differs from the published archive byte for byte (zip timestamps), so `--from dist`
-# must compare against the release rather than trusting the local checksums that package.sh wrote.
+# must compare against the release rather than trusting the local checksums that package.sh wrote —
+# those are self-consistent by construction and would pass. REFERENCE_DIR stands in for the release
+# so this runs without GitHub access; the deployment path never uses it.
 # The version has to be the workspace one or the script rejects the fixture a step earlier and this
 # test would prove nothing.
 VER=$(cargo metadata --format-version 1 --no-deps |
   python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
 LINUX=tether-$VER-x86_64-unknown-linux-gnu.tar.gz
 WINDOWS=tether-$VER-x86_64-pc-windows-gnu.zip
-mkdir -p "$WORK/dist" "$WORK/dist/empty"
-printf 'not the release\n' >"$WORK/dist/$LINUX"
-printf 'not the release\n' >"$WORK/dist/$WINDOWS"
+
+# "Published release": the real bytes.
+mkdir -p "$WORK/release" "$WORK/dist" "$WORK/dist/empty"
+printf 'published linux\n' >"$WORK/release/$LINUX"
+printf 'published windows\n' >"$WORK/release/$WINDOWS"
+printf '%s  %s\n%s  %s\n' \
+  "$(sha256sum "$WORK/release/$LINUX" | awk '{print $1}')" "$LINUX" \
+  "$(sha256sum "$WORK/release/$WINDOWS" | awk '{print $1}')" "$WINDOWS" \
+  >"$WORK/release/SHA256SUMS"
+
+# "Local rebuild": different bytes, with its own matching checksums, so it is internally consistent.
+printf 'rebuilt linux\n' >"$WORK/dist/$LINUX"
+printf 'rebuilt windows\n' >"$WORK/dist/$WINDOWS"
 printf '%s  %s\n%s  %s\n' \
   "$(sha256sum "$WORK/dist/$LINUX" | awk '{print $1}')" "$LINUX" \
   "$(sha256sum "$WORK/dist/$WINDOWS" | awk '{print $1}')" "$WINDOWS" \
   >"$WORK/dist/SHA256SUMS"
 
 expect_fail "is not the archive published in release" \
-  "publish-site rejects a local rebuild" \
+  "publish-site rejects a self-consistent local rebuild" \
+  env REFERENCE_DIR="$WORK/release" \
   ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist" --from dist
+
+echo "== publish-site: accepts archives that are the release =="
+cp "$WORK/release/$LINUX" "$WORK/release/$WINDOWS" "$WORK/release/SHA256SUMS" "$WORK/dist/"
+env REFERENCE_DIR="$WORK/release" \
+  ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist" --from dist >/dev/null ||
+  fail "publish-site rejected archives that are byte-identical to the release"
+pass "publish-site accepts byte-identical archives"
 
 echo "== publish-site: refuses a missing archive =="
 expect_fail "build it with scripts/package.sh" \
   "publish-site rejects an incomplete dist" \
+  env REFERENCE_DIR="$WORK/release" \
   ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist/empty" --from dist
 
 echo "== publish-site: refuses a version that disagrees with Cargo.toml =="

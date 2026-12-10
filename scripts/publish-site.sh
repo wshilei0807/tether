@@ -21,6 +21,9 @@
 #
 # Environment:
 #   BASE_URL   public origin used in the page's links (default: https://tether.tokensrelay.cn)
+#   REFERENCE_DIR
+#              use this directory's archives as "the published release" instead of fetching it.
+#              Only for offline tests of the comparison; the default is always the real release.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -147,6 +150,17 @@ else
   [ -d "$SRC" ] || fail "no dist directory at $SRC"
 fi
 
+# Where "the published release" comes from. A fixture directory lets the byte comparison below be
+# tested without GitHub access; the deployment itself always takes the real release.
+release_dir() {
+  if [ -n "${REFERENCE_DIR:-}" ]; then
+    printf '%s' "$REFERENCE_DIR"
+  else
+    fetch_release "$TMP/release"
+    printf '%s' "$TMP/release"
+  fi
+}
+
 LINUX_FILE=$SRC/$LINUX_NAME
 WINDOWS_FILE=$SRC/$WINDOWS_NAME
 SUMS_FILE=$SRC/$SUMS_NAME
@@ -174,8 +188,7 @@ done
 # site and the GitHub Release hand out two different files under one version, which is why this
 # compares the local files against the release itself instead of trusting `dist/`.
 if [ "$SOURCE" = "dist" ]; then
-  REL=$TMP/release
-  fetch_release "$REL"
+  REL=$(release_dir)
   for name in "$LINUX_NAME" "$WINDOWS_NAME"; do
     cmp -s "$DIST/$name" "$REL/$name" || fail "\
 $DIST/$name is not the archive published in release v$VERSION (a local rebuild differs byte for byte).
