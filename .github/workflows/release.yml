@@ -1,0 +1,93 @@
+name: Release
+
+# A tag is the release. The archive is built from the tagged commit, smoke-tested, and attached to
+# the GitHub release in the same run, so a release cannot exist without artefacts that were proven
+# to run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: package ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: linux
+          - target: x86_64-pc-windows-gnu
+            os: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      # The Windows build links mimalloc's C sources, which need a mingw-w64 linker.
+      - name: Install mingw-w64
+        if: matrix.os == 'windows'
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 zip
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build archive
+        run: ./scripts/package.sh --target ${{ matrix.target }}
+
+      - name: Smoke-test the archive
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS --ignore-missing
+          tmp=$(mktemp -d)
+          if [ -f ./*.zip ]; then unzip -q ./*.zip -d "$tmp"; else tar xzf ./*.tar.gz -C "$tmp"; fi
+          "$tmp"/*/bin/tether --version
+          "$tmp"/*/bin/tetherd --version
+          "$tmp"/*/bin/tether-server --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      # One merged checksum file over everything that will be attached, because two per-target
+      # files would overwrite each other and a downloader needs a single file to verify against.
+      - name: Merge checksums
+        run: |
+          cd artifacts
+          cat */SHA256SUMS | sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/SHA256SUMS
+          generate_release_notes: true
+          draft: false
+          fail_on_unmatched_files: true
