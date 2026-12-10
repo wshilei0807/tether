@@ -73,6 +73,8 @@ pub async fn serve(gw: Arc<Gateway>) -> Result<()> {
         .route("/link", get(link_status).post(link_toggle))
         .route("/link/sleep", post(link_sleep))
         .route("/link/wake", post(link_wake))
+        .route("/line/history", get(line_history))
+        .route("/diagnostics", get(diagnostics))
         .route("/guard", get(guard_status))
         .route("/", get(dashboard))
         .route("/ui", get(dashboard))
@@ -186,6 +188,27 @@ async fn link_wake(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     let inflight = gw.inflight.load(std::sync::atomic::Ordering::Relaxed);
     let h = gw.monitor.health(inflight).await;
     Json(json!({"woke": true, "link": h}))
+}
+
+/// Availability history: one record per probe, aggregated into 15 min / 1 h / 6 h / 24 h windows.
+///
+/// The link card in the panel asks "was it up over the last day", which a single health snapshot
+/// cannot answer. See `history` for why the ring is bounded and persisted.
+async fn line_history(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
+    Json(serde_json::to_value(gw.monitor.history()).unwrap_or_else(|_| json!({})))
+}
+
+/// The same three read-only checks `tether doctor` runs, for the panel's diagnostics fold-out.
+///
+/// On demand only: the egress probe makes a real request to a public service, so keeping it warm
+/// would be wasteful. `host` overrides the DNS check target.
+async fn diagnostics(
+    State(_gw): State<Arc<Gateway>>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    let host = q.get("host").map(|s| s.as_str());
+    let report = crate::diagnostics::run_all(host).await;
+    Json(serde_json::to_value(report).unwrap_or_else(|_| json!({})))
 }
 
 /// Guard status for a running gateway. `tether guard status` prefers this over a fresh local probe
@@ -583,7 +606,7 @@ fn error_response(status: StatusCode, message: &str) -> Response {
     let body = Json(json!({
         "type": "error",
         "error": {
-            "type": "hive_error",
+            "type": "tether_error",
             "message": message,
         },
         "message": message,

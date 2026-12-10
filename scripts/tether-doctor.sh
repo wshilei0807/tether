@@ -124,11 +124,11 @@ fi
 section "egress guard"
 
 if command -v nft >/dev/null 2>&1; then
-  if nft list table inet hive_guard >/dev/null 2>&1; then
-    pass "nftables table inet hive_guard is installed"
-    nft list table inet hive_guard 2>/dev/null | sed -n 's/^[[:space:]]*/        /p' | head -n 12
+  if nft list table inet tether_guard >/dev/null 2>&1; then
+    pass "nftables table inet tether_guard is installed"
+    nft list table inet tether_guard 2>/dev/null | sed -n 's/^[[:space:]]*/        /p' | head -n 12
   else
-    info "nftables present; no hive_guard table (guard is released, which is normal)"
+    info "nftables present; no tether_guard table (guard is released, which is normal)"
   fi
 elif command -v pfctl >/dev/null 2>&1; then
   if pfctl -a tether -s rules >/dev/null 2>&1; then
@@ -143,10 +143,10 @@ elif command -v pfctl >/dev/null 2>&1; then
     warn "pfctl needs root to read the anchor; re-run with sudo for full detail"
   fi
 elif command -v netsh >/dev/null 2>&1; then
-  if netsh advfirewall firewall show rule name=HiveGuard >/dev/null 2>&1; then
-    pass "Windows firewall rule HiveGuard exists"
+  if netsh advfirewall firewall show rule name=TetherGuard >/dev/null 2>&1; then
+    pass "Windows firewall rule TetherGuard exists"
   else
-    info "no HiveGuard firewall rule (guard is released, which is normal)"
+    info "no TetherGuard firewall rule (guard is released, which is normal)"
   fi
 else
   warn "no supported packet filter found (nft/pfctl/netsh); the guard will be advisory"

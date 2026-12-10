@@ -168,6 +168,10 @@ enum GuardAction {
     Release,
     /// Print what the guard would do without changing anything.
     Status,
+    /// Pull the operator-delivered host list from the control plane and cache it locally.
+    Sync,
+    /// Print the effective block list and where each part came from.
+    Hosts,
 }
 
 pub async fn run() -> Result<()> {
@@ -887,8 +891,8 @@ fn print_diagnostics(diag: &crate::diagnostics::Diagnostics) {
         "MISMATCH"
     };
     println!(
-        "  dns         {}  {verdict}  (system {:?} vs trusted {:?})",
-        dns.host, dns.system, dns.trusted
+        "  dns         {}  {verdict}  (system {:?} vs trusted {:?} via {})",
+        dns.host, dns.system, dns.trusted, dns.trusted_via
     );
     if let Some(e) = &dns.error {
         println!("              {e}");
@@ -1072,6 +1076,51 @@ async fn guard_cmd(action: GuardAction) -> Result<()> {
         GuardAction::Release => {
             guard.disengage().map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("released");
+        }
+        GuardAction::Sync => {
+            // Pull the operator-delivered list and cache it. This is the same call the gateway makes
+            // at start-up, exposed so an operator can refresh it without restarting the client.
+            let shared = std::sync::Arc::new(tokio::sync::Mutex::new(state.clone()));
+            let cfg = std::sync::Arc::new(cfg);
+            match crate::policy_sync::refresh(shared.clone(), cfg.clone()).await {
+                Ok(true) => {
+                    let st = shared.lock().await;
+                    println!(
+                        "synced {} delivered host(s), revision {}",
+                        st.guard_hosts_remote.len(),
+                        st.guard_hosts_revision
+                    );
+                }
+                Ok(false) => println!(
+                    "already up to date, revision {}",
+                    state.guard_hosts_revision
+                ),
+                Err(e) => anyhow::bail!("cannot sync the guard hosts: {e}"),
+            }
+        }
+        GuardAction::Hosts => {
+            let hosts = block_hosts_for(&cfg);
+            let local = crate::domains::effective_block_hosts(
+                &state.block_hosts_extra,
+                &state.block_hosts_override,
+            );
+            println!("effective block list ({} hosts):", hosts.len());
+            for host in &hosts {
+                let source = if state.guard_hosts_remote.iter().any(|h| h == host) {
+                    "delivered"
+                } else if local.iter().any(|h| h == host) {
+                    "built-in"
+                } else {
+                    "override"
+                };
+                println!("  {host:<40} {source}");
+            }
+            if let Some(at) = &state.guard_hosts_fetched_at {
+                println!(
+                    "delivered list revision {} fetched at {at}",
+                    state.guard_hosts_revision
+                );
+            }
         }
     }
     Ok(())

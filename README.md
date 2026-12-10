@@ -93,6 +93,15 @@ ticket and the node cannot trust the far end. Internal `x-tether-*` / `x-tether-
 too. The result is that the provider sees the sharing node's egress and the consumer's own address
 never leaves the machine — the e2e test asserts this with a real request.
 
+A closed lid is treated as a risk, not a pause. Every monitor tick compares the wall clock against
+the monotonic clock; the monotonic clock stops during a suspend while the wall clock does not, so a
+gap much larger than the tick interval means the machine slept. When that happens the guard engages
+*before* the first post-wake probe, then holds the block until the tunnel is back or the hold cap
+expires. A laptop that wakes on a hotel network therefore cannot leak in the seconds before the line
+reconnects. This needs no D-Bus, no IOKit and no window handle, which matters because the client also
+runs in containers and over SSH; `TETHER_SUSPEND_SLACK_SECS` tunes the threshold and the
+`/link/sleep` / `/link/wake` endpoints remain for a desktop shell that does have real power events.
+
 This is the honest limit of the design: it is a shared line with a fail-closed guard, not a tool for
 making one credential look like many different clients. Deliberately disguising a shared account to
 defeat provider abuse detection is out of scope, and `docs/ffsb-to-tether-gaps.md` rules it out for
@@ -107,6 +116,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ./scripts/e2e.sh          # needs Postgres; see below
+./scripts/tether-doctor.sh  # read-only install self-check (PowerShell twin: tether-doctor.ps1)
 ```
 
 `scripts/e2e.sh` is the real check: it starts two control plane replicas, a sharing node and a

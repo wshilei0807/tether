@@ -20,15 +20,15 @@
 | 线路状态机四级 `off/syncing/degraded/primary` | 原 `LinkState` 三级（`Unknown/Healthy/Down`）；新增 `health::LineStatus` + `LineStatus::from_health()` | 无展示层；relay 路径无法表达为 degraded | P1 | ✅ 已实现（`LinkState` 保留不动） |
 | 轮询节拍 30s / 退避 [0,4,15] / 慢轮询 60s | 原来固定 15s；新增 `health::cadence` 常量与 `next_delay()` | 无自适应节拍 | P1 | ✅ 已实现（`TETHER_HEALTH_INTERVAL_SECS` 仍可固定覆盖） |
 | 出口 IP 探测（`api.ipify.org` 等，自定义 UA） | 新增 `diagnostics::check_egress_ip()` | 无 | P1 | ✅ 已实现（UA `Tether-Line-Check/1`，5s 超时，多服务降级） |
-| DNS 污染检测（对照可信 DNS） | 新增 `diagnostics::check_dns()`（系统解析 vs Cloudflare DoH JSON） | 无 | P1 | ✅ 已实现（只读，不修改） |
+| DNS 污染检测（对照可信 DNS） | 新增 `diagnostics::check_dns()`（系统解析 vs Cloudflare DoH JSON，A + AAAA；DoH 不可达时退回 UDP/53 并在报告里标注 `trusted_via`） | 无 | P1 | ✅ 已实现（只读，不修改） |
 | 第三方 TUN / 系统代理干扰检测 | 新增 `diagnostics::check_interference()` | 无 | P1 | ✅ 已实现（Linux `/proc/net/route`、macOS `route -n get default`、Windows `Get-NetRoute`） |
 | 诊断三件套 CLI | 新增 `tether doctor --json` / `tether line` / `tether guard status\|engage\|release` | 原 `doctor` 只查控制面/隧道/guard | P1 | ✅ 已实现 |
-| doctor 脚本（sh/ps1） | 新增 `scripts/tether-doctor.sh` | 无 | P2 | ✅ 已实现（仅 sh；ps1 未做） |
+| doctor 脚本（sh/ps1） | 新增 `scripts/tether-doctor.sh` 与 `scripts/tether-doctor.ps1` | 无 | P2 | ✅ 已实现（sh 与 Windows PowerShell 各一份） |
 | 线路开关与状态透明 | `tray.rs` 面板 + `/link` 接口已有开关 | 面板原先只显示三级状态 | P1 | ✅ 已实现（面板显示四级 `line` 与 `unprotected` 横幅） |
 | MDM 企业策略层（`client/mdm`） | 无 | 产品形态不同：Tether 是自托管共享，不做企业 MDM | P2 | ❌ 不实现（见 §2） |
 | 自更新 + 签名密钥分发 | 无 | 发布流程未定 | P2 | ❌ 未实现（见 §3） |
 | 按应用分流 `splitTunnelApps` | 无 | 与 Tether 的网关模型不匹配（Tether 靠 base URL 接入，不做系统级分流） | P2 | ❌ 不实现 |
-| 远程下发域名路由（`networks` + `domains[]`） | 无 | Tether 的节点/会话模型里没有"网络路由包"概念 | P2 | ⏳ 部分：域名可在客户端配置追加（`block_hosts_extra`），未做服务端下发 |
+| 远程下发域名路由（`networks` + `domains[]`） | `tether_proto::policy` + `crates/server/src/api/guard_hosts.rs` + `crates/client/src/policy_sync.rs` | Tether 仍不做"网络路由包"，但**服务端可下发阻断域名清单**：管理员 `PUT /api/v1/admin/guard/hosts` 整体替换并递增 revision，客户端拉取后缓存并只做并集，控制面被攻破也无法缩小阻断集 | P2 | ✅ 已实现（`guard_hosts` 表 + `0003_guard_hosts.sql`，`tether guard sync\|hosts`，e2e 断言增量与越权拒绝） |
 | 客户端品牌命名 | `brand.rs` 单点定义 `Tether` / `tether` / `tetherd` | 无 | P0 | ✅ 已实现（`PRODUCT` / `BIN` / `DAEMON` / `QUIT_DISCLAIMER`，全仓引用统一） |
 | 默认后台常驻 | `daemon.rs`：`start()` 首次启动即安装 per-user autostart；`tetherd` 监督 gateway 并退避重启 | 原先 autostart 需手动 `daemon install` | P0 | ✅ 已实现（崩溃 `kill -9` 后约 1s 内恢复，已实测） |
 | 退出需二次确认且"退出即生效" | `quit_gate()` 纯函数 + 输入 `quit`；确认退出后**禁用 autostart** 并先请服务管理器停 unit | 原先确认退出只杀进程，`Restart=always` 会立刻拉回，"退出"是假的 | P0 | ✅ 已实现（decline 不生效、accept 生效、autostart 显示 `installed but disabled`） |
@@ -59,14 +59,19 @@
 
 | 项 | 建议实现路径 | 优先级 |
 | --- | --- | --- |
-| Windows 真正的 WFP 后端 | 当前 `netsh` 逐地址加规则，地址多时慢且不原子。建议改用 `Windows Filtering Platform` callout 或至少 `New-NetFirewallRule` 批量 + 单条动态规则 | P1 |
-| macOS pf 锚点持久化 | 当前每次 engage 重写 `/tmp/tether-guard.pf.conf`。建议写入 `/etc/pf.anchors/tether` 并在 `pf.conf` 里 `anchor "tether"`，避免重启后丢失 | P1 |
-| 睡眠/唤醒的真实电源事件接入 | `Guard::sleep_starting()` / `woke()` 已就绪，但还没有平台 hook。macOS 用 `IOKit` 电源通知，Linux 用 `logind` `PrepareForSleep`，Windows 用 `WM_POWERBROADCAST` | P1 |
-| DNS 检测的 DoH 兜底 | 当前只查 A 记录；建议同时查 AAAA，并在 DoH 不可达时退回 UDP/53（显式标注"未验证"） | P2 |
-| `tether-doctor.ps1` | 对齐 `scripts/tether-doctor.sh` 的检查项，用 `Get-NetRoute` / `Get-NetFirewallRule` | P2 |
-| 服务端下发域名清单 | 在 `/api/v1/auth/me` 或独立端点返回 `block_hosts`，客户端与本地配置合并；需要服务端配合，属于跨 crate 改动 | P2 |
-| 线路状态的持久化历史 | 当前 `LineStatus` 是瞬时快照；若要画"过去 24h 可用率"，需要把探测结果写入本地环形缓冲 | P2 |
-| 诊断结果的 UI 呈现 | `tether doctor` 已输出结构化 JSON；面板可加一个"诊断"折叠区直接渲染 | P2 |
+| Windows 真正的 WFP 后端 | ✅ 已实现：`guard_wfp.rs` 直接声明 `fwpuclnt` FFI，一个 sublayer + 每地址一条 `ALE_AUTH_CONNECT_V4/V6` 阻断过滤器，动态引擎会话，进程退出即消失；引擎打不开时退回 `netsh` 并在 `detail` 里说明用的是哪个后端 | P1 |
+| 平台原生电源事件 | 已有跨平台的睡眠/唤醒检测（`power.rs`：墙钟 vs 单调钟对比，每次探测前触发；见 §4），不依赖 logind/IOKit/`WM_POWERBROADCAST`。若要更即时，可再接 `logind` `PrepareForSleep` / `IOKit` / `WM_POWERBROADCAST` 作为补充信号 | P2 |
+| 服务端下发域名清单 | ✅ 已实现：`tether_proto::policy` 定义校验与合并规则，服务端 `GET /api/v1/guard/hosts`（任意登录用户）+ `PUT /api/v1/admin/guard/hosts`（管理员，事务内整体替换并递增 revision），客户端 `policy_sync` 拉取并缓存到状态文件，`Config::block_hosts` 只做并集，`tether guard sync\|hosts` 可手动刷新与查看 | P2 |
+| 线路状态的持久化历史 | ✅ 已实现：`history.rs` 2880 条环形缓冲（30s 一次正好 24h），原子写盘、重启后仍在，`/line/history` 返回 15m/1h/6h/24h 四个窗口，面板按 48 个半小时柱子渲染 | P2 |
+| 诊断结果的 UI 呈现 | ✅ 已实现：`/diagnostics` 复用 `tether doctor` 的同一套检查，面板 `<details>` 折叠区按需运行并渲染出口 IP、DNS 一致性、路由干扰三行 | P2 |
+
+已完成、原先列在这里的项：
+
+- **macOS pf 锚点持久化** —— 规则写入 `/etc/pf.anchors/tether`，并在 `/etc/pf.conf` 里补上
+  `anchor "tether"`，重启后仍生效；写不进 `/etc` 时退回临时文件并记 WARN，不再静默丢失。
+- **DNS 检测的 AAAA / UDP 兜底** —— 同时查 A 与 AAAA；DoH 不可达时退回 UDP/53，
+  `DnsReport::trusted_via` 标注用的是哪条路径，不把弱证据当强证据。
+- **`tether-doctor.ps1`** —— 已按 `tether-doctor.sh` 的检查项对齐。
 
 ## 4. 本次改动边界
 
@@ -75,6 +80,12 @@
 - `guard::GuardMode` 新增 `Unprotected`、`GuardStatus` 新增 6 个字段、`Health` 新增 `line` 字段：
   均为**追加**，旧字段语义不变；反序列化方（面板 JS）用 `h.guard && ...` 做了空值兜底。
 - `LinkState` 保持三级不变，`LineStatus` 是新增的展示层，二者不互相替代。
+- `DnsReport` 新增 `trusted_via`：同样是追加字段，旧消费者忽略即可。
+- 睡眠/唤醒由新增的 `power.rs` 驱动：每轮探测前比较墙钟与单调钟，差值超过
+  `TETHER_SUSPEND_SLACK_SECS`（默认 15s）即判定刚发生挂起，**先 engage 再探测**，
+  再交给原有的 `Holding` 上限兜底。手动的 `/link/sleep`、`/link/wake` 仍然保留。
+- 健康监控里所有会阻塞的 guard 调用（DNS 解析、`nft`/`pfctl`/`netsh` 子进程）都移到了
+  `spawn_blocking`，不再卡住异步运行时。
 
 ## 5. 明确不做：指纹/行为伪装（"高匿"）
 

@@ -3,9 +3,9 @@
 //! The desktop builds wrap this in a window; the CLI serves it as-is. It deliberately has no build
 //! step and no external assets, so the binary stays self contained and the page works offline.
 //!
-//! The page talks to the gateway's own `/link`, `/status` and `/guard` endpoints, which means the
-//! switch and the status readout are the same code path the CLI uses — there is nothing to keep in
-//! sync.
+//! The page talks to the gateway's own `/link`, `/status`, `/line/history` and `/diagnostics`
+//! endpoints, which means the switch and the status readout are the same code path the CLI uses —
+//! there is nothing to keep in sync.
 //!
 //! Layout notes, because "make it look nicer" is not a specification:
 //!
@@ -13,7 +13,8 @@
 //!   left (the only thing a user acts on), the read-only detail on the right.
 //! * The primary action is a real `<button role="switch">` with a visible focus ring and a label,
 //!   not a div with a click handler.
-//! * The latency readout keeps a short history so a degrading line is visible before it fails.
+//! * The latency readout keeps a short history so a degrading line is visible before it fails, and
+//!   the availability card answers "was it up over the last day" rather than "is it up right now".
 //! * Colours come from a token block that is overridden for dark mode and for forced-colors
 //!   (Windows high contrast), so the page does not turn into an unreadable grey rectangle.
 //! * Status text is always present in text form; colour is never the only signal.
@@ -162,6 +163,21 @@ pub const DASHBOARD: &str = r#"<!doctype html>
   .spark .base { stroke: var(--line); stroke-width: 1; }
   .spark-empty { color: var(--ink-3); font-size: 12px; padding: 14px 0 4px; }
 
+  /* --- availability history --- */
+  .hist { display: flex; gap: 2px; align-items: flex-end; height: 34px; margin-top: 2px; }
+  .hist i { flex: 1; height: 55%; border-radius: 2px; background: var(--line); }
+  .hist i.ok { height: 100%; background: var(--ok); }
+  .hist i.warn { height: 100%; background: var(--warn); }
+  .hist i.bad { height: 100%; background: var(--bad); }
+  .hist-legend { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 10.5px; margin-top: 6px; }
+  .stat { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 12px; }
+  .stat div { font-size: 11.5px; color: var(--ink-2); }
+  .stat b { display: block; font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+  .ok-text { color: var(--ok); }
+  .warn-text { color: var(--warn); }
+  .bad-text { color: var(--bad); }
+  .muted { color: var(--ink-3); }
+
   /* --- detail rows --- */
   .rows { display: grid; gap: 1px; }
   .row {
@@ -206,6 +222,28 @@ pub const DASHBOARD: &str = r#"<!doctype html>
   .copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .copy.done { color: var(--ok); border-color: var(--ok); }
   .note { color: var(--ink-3); font-size: 11.5px; margin: 2px 0 0; }
+
+  /* --- diagnostics fold-out --- */
+  .fold { padding: 0; overflow: hidden; }
+  .fold > summary {
+    cursor: pointer; padding: 16px 20px; font-size: 11px; font-weight: 650;
+    letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); list-style: none;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: "\25B8"; font-size: 10px; transition: transform .15s; }
+  .fold[open] > summary::before { transform: rotate(90deg); }
+  .fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .fold-body { padding: 0 20px 18px; }
+  .fold-hint { color: var(--ink-3); font-size: 11.5px; margin: 0 0 8px; }
+  .diag-btn {
+    font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; margin-top: 10px;
+    color: var(--ink-2); background: transparent; border: 1px solid var(--line);
+    border-radius: 7px; padding: 6px 12px; transition: color .15s, border-color .15s;
+  }
+  .diag-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--ink-3); }
+  .diag-btn:disabled { opacity: .55; cursor: progress; }
+  .diag-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   footer { margin-top: 22px; text-align: center; color: var(--ink-3); font-size: 11.5px; }
   footer kbd {
@@ -261,6 +299,16 @@ pub const DASHBOARD: &str = r#"<!doctype html>
       <div class="spark-empty" id="spark-empty">Waiting for the first successful probe.</div>
     </section>
 
+    <section class="card span" aria-labelledby="up-h">
+      <div class="spark-head">
+        <h2 id="up-h">Availability · last 24 h</h2>
+        <div class="v" id="uptime">–</div>
+      </div>
+      <div class="hist" id="hist" aria-hidden="true"></div>
+      <div class="hist-legend"><span>24 h ago</span><span>now</span></div>
+      <div class="stat" id="stat"></div>
+    </section>
+
     <section class="card" aria-labelledby="detail-h">
       <h2 id="detail-h">Details</h2>
       <div class="rows">
@@ -289,6 +337,18 @@ pub const DASHBOARD: &str = r#"<!doctype html>
         <p class="note">Point the tool's base URL at these addresses. The line stays on in the background.</p>
       </div>
     </section>
+
+    <details class="card fold span" id="diagbox">
+      <summary>Diagnostics</summary>
+      <div class="fold-body">
+        <p class="fold-hint">
+          Read-only checks: where traffic exits, whether DNS answers are being rewritten, and whether
+          another VPN or proxy has taken over the route. Nothing is changed.
+        </p>
+        <div class="rows" id="diagbody"></div>
+        <button class="diag-btn" id="diagrun" type="button">Run diagnostics</button>
+      </div>
+    </details>
 
     <div class="span">
       <div class="banner" id="verbanner" role="status"></div>
@@ -404,6 +464,11 @@ async function renderStatus() {
     const s = await r.json();
     if (s.email) $("email").textContent = s.email;
     if (s.node) $("node").textContent = s.node;
+    // Point the copy rows at the address the gateway actually bound, not a hardcoded 8787.
+    if (s.gateway) {
+      $("base-anthropic").textContent = s.gateway;
+      $("base-openai").textContent = s.gateway.replace(/\/$/, "") + "/v1";
+    }
     const held = (s.claude_held_versions || []);
     const newest = held.map(n => n.version).sort((a, b) => {
       const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
@@ -421,6 +486,142 @@ async function renderStatus() {
     } else { vb.className = "banner"; vb.textContent = ""; }
   } catch (e) { /* gateway restarting */ }
 }
+
+// ---- availability history ---------------------------------------------------
+// The gateway keeps one record per probe. Rendering one column per probe would be 2880 columns, so
+// the records are bucketed into 48 columns (30 minutes each over 24 h) and each column takes the
+// worst outcome in its bucket: a single outage is visible even in a mostly-good half hour.
+function renderHistory(h) {
+  const records = (h && h.records) || [];
+  const el = $("hist");
+  const cols = 48;
+  el.textContent = "";
+  if (!records.length) {
+    $("uptime").textContent = "no probes yet";
+    $("uptime").className = "v muted";
+    $("stat").textContent = "";
+    for (let i = 0; i < cols; i++) {
+      const bar = document.createElement("i");
+      el.appendChild(bar);
+    }
+    return;
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const span = 24 * 3600;
+  const bucket = span / cols;
+  const buckets = new Array(cols).fill(null);
+  for (const r of records) {
+    const age = now - r.at;
+    if (age < 0 || age > span) continue;
+    const idx = Math.min(cols - 1, Math.floor((span - age) / bucket));
+    const cur = buckets[idx];
+    // Worst outcome wins: a failed probe in the bucket makes the whole column red.
+    if (cur == null) buckets[idx] = r;
+    else if (!r.ok) buckets[idx] = r;
+    else if (cur.ok && r.path === "relay" && cur.path !== "relay") buckets[idx] = r;
+  }
+  for (let i = 0; i < cols; i++) {
+    const bar = document.createElement("i");
+    const r = buckets[i];
+    if (r) {
+      bar.className = r.ok ? (r.path === "relay" ? "warn" : "ok") : "bad";
+      bar.title = new Date(r.at * 1000).toLocaleTimeString() + " · "
+        + (r.ok ? (r.path || "ok") : "failed");
+    }
+    el.appendChild(bar);
+  }
+  // Headline number is the 24 h availability, the same window the bars cover.
+  const day = (h.windows || []).find(w => w.seconds === 86400);
+  if (day && day.availability != null) {
+    const pct = (day.availability * 100).toFixed(day.availability === 1 ? 0 : 2);
+    $("uptime").textContent = pct + "% over 24 h";
+    $("uptime").className = "v " + (day.availability >= 0.995 ? "ok-text"
+      : day.availability >= 0.98 ? "warn-text" : "bad-text");
+  } else {
+    $("uptime").textContent = "no probes in 24 h";
+    $("uptime").className = "v muted";
+  }
+  const stat = $("stat");
+  stat.textContent = "";
+  const add = (label, value) => {
+    const d = document.createElement("div");
+    const b = document.createElement("b");
+    b.textContent = value;
+    d.appendChild(b);
+    d.appendChild(document.createTextNode(label));
+    stat.appendChild(d);
+  };
+  const hour = (h.windows || []).find(w => w.seconds === 3600);
+  if (hour) {
+    add("probes (1 h)", hour.probes);
+    add("failed (1 h)", hour.failed);
+    add("longest gap", hour.longest_outage ? hour.longest_outage + " probes" : "none");
+    add("via relay (1 h)", hour.relay);
+  }
+}
+
+async function pollHistory() {
+  try {
+    const r = await fetch("/line/history");
+    if (r.ok) renderHistory(await r.json());
+  } catch (e) { /* gateway restarting */ }
+}
+
+// ---- diagnostics ------------------------------------------------------------
+// Run on demand only: the egress probe is a real request to a public service, and repeating it every
+// few seconds to keep a panel warm would be wasteful and rude. The result is rendered as rows so the
+// same three questions `tether doctor` asks are answered here, in the same words.
+function diagRow(label, value, cls) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const k = document.createElement("span");
+  k.className = "k";
+  k.textContent = label;
+  const v = document.createElement("span");
+  v.className = "v " + (cls || "");
+  v.textContent = value;
+  row.appendChild(k);
+  row.appendChild(v);
+  return row;
+}
+
+async function runDiagnostics() {
+  const body = $("diagbody");
+  const btn = $("diagrun");
+  btn.disabled = true;
+  body.textContent = "";
+  body.appendChild(diagRow("checking", "…", "muted"));
+  try {
+    const r = await fetch("/diagnostics");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    body.textContent = "";
+    const e = d.egress || {};
+    body.appendChild(diagRow("exit IP", e.ip || e.error || "unknown",
+      e.ip ? "" : "bad-text"));
+    const dns = d.dns || {};
+    // `consistent` and `poisoned` are the two answers the check can give; `error` means the trusted
+    // resolver was unreachable, which is "unknown" rather than "fine".
+    const dnsText = dns.error ? "unchecked"
+      : dns.poisoned ? "rewritten"
+      : dns.consistent ? "consistent" : "differs";
+    body.appendChild(diagRow("DNS (" + (dns.host || "provider") + ")", dnsText,
+      dns.error ? "muted" : dns.poisoned ? "bad-text" : dns.consistent ? "ok-text" : "warn-text"));
+    const i = d.interference || {};
+    body.appendChild(diagRow("route interference",
+      i.foreign_tunnel ? (i.conclusion || "another tunnel owns the default route")
+        : i.proxy_configured ? (i.conclusion || "a system proxy is set")
+        : "none",
+      i.foreign_tunnel || i.proxy_configured ? "warn-text" : "ok-text"));
+  } catch (err) {
+    body.textContent = "";
+    body.appendChild(diagRow("diagnostics failed", String(err), "bad-text"));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("diagrun").addEventListener("click", runDiagnostics);
 
 async function poll() {
   try {
@@ -460,13 +661,15 @@ for (const btn of document.querySelectorAll(".copy")) {
 }
 
 document.addEventListener("keydown", e => {
-  if (e.key === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) { poll(); renderStatus(); }
+  if (e.key === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) { poll(); renderStatus(); pollHistory(); }
 });
 
 poll();
 renderStatus();
+pollHistory();
 setInterval(poll, 4000);
 setInterval(renderStatus, 15000);
+setInterval(pollHistory, 30000);
 </script>
 </body>
 </html>"#;

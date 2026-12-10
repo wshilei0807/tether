@@ -26,8 +26,12 @@ mod diagnostics;
 mod domains;
 mod gateway;
 mod guard;
+mod guard_wfp;
 mod health;
+mod history;
 mod link;
+mod policy_sync;
+mod power;
 mod session;
 mod store;
 mod tray;
@@ -38,7 +42,11 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Logs go to stderr, not stdout. `tether doctor --json`, `tether line --json` and `tether status`
+    // print machine-readable output on stdout, and a warning line interleaved into it turns valid
+    // JSON into a parse error for whatever script is consuming it.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new("info,tether=debug")),

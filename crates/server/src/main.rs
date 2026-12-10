@@ -106,6 +106,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(api::sessions::routes())
         .merge(api::billing_api::routes())
         .merge(api::admin::routes())
+        .merge(api::guard_hosts::routes())
         .merge(ws::routes())
         .route("/", get(index))
         .layer(TraceLayer::new_for_http())

@@ -60,6 +60,10 @@ pub struct DnsReport {
     /// Set when the system answer looks poisoned: NXDOMAIN/empty where the trusted resolver has
     /// records, or a private/loopback address for a public host.
     pub poisoned: bool,
+    /// How the trusted answer was obtained: `doh`, or `udp/53` when DoH was unreachable. A plain
+    /// resolver is weaker evidence — it travels the same path a tampering resolver would — so the
+    /// report says which one was used instead of presenting both as equally trustworthy.
+    pub trusted_via: &'static str,
     pub ms: u64,
     pub error: Option<String>,
 }
@@ -169,6 +173,10 @@ pub async fn check_egress_ip() -> EgressReport {
 /// The system side uses `ToSocketAddrs` (the same path a client would take); the trusted side uses
 /// the DoH JSON API, which is not affected by a hostile local resolver. Only detection: nothing is
 /// written, no cache is flushed.
+///
+/// Both address families are asked for. A provider that publishes AAAA records but is answered with
+/// A-only data by a tampering resolver is a real poisoning signature, and checking only A would miss
+/// it.
 pub async fn check_dns(host: &str) -> DnsReport {
     let started = Instant::now();
     let host = host.trim_end_matches('.').to_string();
@@ -182,23 +190,67 @@ pub async fn check_dns(host: &str) -> DnsReport {
                 trusted: Vec::new(),
                 consistent: false,
                 poisoned: false,
+                trusted_via: "doh",
                 ms: started.elapsed().as_millis() as u64,
                 error: Some(format!("system resolver: {e}")),
             }
         }
     };
 
-    let trusted = match resolve_doh(&host).await {
-        Ok(addrs) => addrs,
-        Err(e) => {
-            return DnsReport {
-                host,
-                system,
-                trusted: Vec::new(),
-                consistent: false,
-                poisoned: false,
-                ms: started.elapsed().as_millis() as u64,
-                error: Some(format!("trusted resolver: {e}")),
+    // Trusted answer, with the transport recorded so a DoH fallback is visible in the report.
+    let mut trusted_via = "doh";
+    let trusted = match resolve_trusted(&host, "A").await {
+        Ok(mut addrs) => {
+            // AAAA is best effort: a missing record is normal, a failure is not fatal because the
+            // A answer already answered the question.
+            if let Ok(v6) = resolve_trusted(&host, "AAAA").await {
+                for addr in v6 {
+                    if !addrs.contains(&addr) {
+                        addrs.push(addr);
+                    }
+                }
+            }
+            addrs
+        }
+        Err(doh_err) => {
+            // DoH itself may be blocked (some networks only permit UDP/53). Falling back to a plain
+            // resolver is weaker evidence but still better than refusing to answer, so it is used
+            // and labelled rather than silently mixed in. Both families are queried the same way.
+            let udp_lookup = async {
+                let mut addrs = resolve_udp(&host, "A").await?;
+                if let Ok(v6) = resolve_udp(&host, "AAAA").await {
+                    for addr in v6 {
+                        if !addrs.contains(&addr) {
+                            addrs.push(addr);
+                        }
+                    }
+                }
+                Ok::<Vec<IpAddr>, String>(addrs)
+            };
+            match udp_lookup.await {
+                Ok(addrs) => {
+                    trusted_via = "udp/53";
+                    tracing::warn!(
+                        host = %host,
+                        doh_error = %doh_err,
+                        "trusted DoH resolver unreachable; fell back to UDP/53 (weaker evidence)"
+                    );
+                    addrs
+                }
+                Err(udp_err) => {
+                    return DnsReport {
+                        host,
+                        system,
+                        trusted: Vec::new(),
+                        consistent: false,
+                        poisoned: false,
+                        trusted_via: "udp/53",
+                        ms: started.elapsed().as_millis() as u64,
+                        error: Some(format!(
+                            "trusted resolver: DoH failed ({doh_err}); UDP/53 fallback failed ({udp_err})"
+                        )),
+                    }
+                }
             }
         }
     };
@@ -213,6 +265,7 @@ pub async fn check_dns(host: &str) -> DnsReport {
             host = %host,
             system = ?system,
             trusted = ?trusted,
+            via = trusted_via,
             "dns check: system answer looks poisoned"
         );
     }
@@ -223,6 +276,7 @@ pub async fn check_dns(host: &str) -> DnsReport {
         trusted,
         consistent,
         poisoned,
+        trusted_via,
         ms: started.elapsed().as_millis() as u64,
         error: None,
     }
@@ -308,7 +362,8 @@ fn resolve_system(host: &str) -> Result<Vec<IpAddr>, String> {
     Ok(out)
 }
 
-async fn resolve_doh(host: &str) -> Result<Vec<IpAddr>, String> {
+/// Ask the trusted DoH resolver for one record type (`A` or `AAAA`).
+async fn resolve_trusted(host: &str, record: &str) -> Result<Vec<IpAddr>, String> {
     let url = std::env::var("TETHER_TRUSTED_DNS_URL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -320,7 +375,7 @@ async fn resolve_doh(host: &str) -> Result<Vec<IpAddr>, String> {
         .map_err(|e| e.to_string())?;
     let resp = client
         .get(&url)
-        .query(&[("name", host), ("type", "A")])
+        .query(&[("name", host), ("type", record)])
         .header("accept", "application/dns-json")
         .send()
         .await
@@ -329,6 +384,10 @@ async fn resolve_doh(host: &str) -> Result<Vec<IpAddr>, String> {
         return Err(format!("HTTP {}", resp.status()));
     }
     let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    // `Status` 3 is NXDOMAIN: a definitive "this name has no such record", not a transport error.
+    if body.get("Status").and_then(|s| s.as_u64()) == Some(3) {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::new();
     if let Some(answers) = body.get("Answer").and_then(|a| a.as_array()) {
         for answer in answers {
@@ -346,10 +405,135 @@ async fn resolve_doh(host: &str) -> Result<Vec<IpAddr>, String> {
             }
         }
     }
-    if out.is_empty() {
+    if out.is_empty() && record == "A" {
         return Err("trusted resolver returned no address records".to_string());
     }
     Ok(out)
+}
+
+/// Fallback trusted lookup over plain UDP/53, used only when DoH is unreachable.
+///
+/// The query is built and parsed by hand because pulling in a DNS crate for one diagnostic query is
+/// not worth the dependency. The parser understands compressed names well enough to skip them, and
+/// collects A and AAAA answers.
+async fn resolve_udp(host: &str, record: &str) -> Result<Vec<IpAddr>, String> {
+    use tokio::net::UdpSocket;
+
+    // Resolver precedence: explicit override, then the common public resolvers. A private or
+    // hijacked system resolver is exactly the thing this check is trying to see past.
+    let server = std::env::var("TETHER_TRUSTED_DNS_ADDR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1.1.1.1:53".to_string());
+
+    let query = build_dns_query(host, record)?;
+    let sock = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| format!("cannot bind udp socket: {e}"))?;
+    sock.connect(&server)
+        .await
+        .map_err(|e| format!("cannot reach {server}: {e}"))?;
+    sock.send(&query)
+        .await
+        .map_err(|e| format!("udp send failed: {e}"))?;
+
+    let mut buf = vec![0u8; 1232];
+    let n = tokio::time::timeout(PROBE_TIMEOUT, sock.recv(&mut buf))
+        .await
+        .map_err(|_| format!("no answer from {server} within {:?}", PROBE_TIMEOUT))?
+        .map_err(|e| format!("udp recv failed: {e}"))?;
+    parse_dns_answers(&buf[..n])
+}
+
+/// Build a minimal DNS query for `host` asking for one record type (`A` or `AAAA`).
+fn build_dns_query(host: &str, record: &str) -> Result<Vec<u8>, String> {
+    let qtype: u16 = match record {
+        "A" => 1,
+        "AAAA" => 28,
+        other => return Err(format!("unsupported record type '{other}'")),
+    };
+    let mut q = Vec::with_capacity(64);
+    q.extend_from_slice(&0u16.to_be_bytes()); // id 0; the reply's id is not checked for a probe
+    q.extend_from_slice(&0x0100u16.to_be_bytes()); // recursion desired
+    q.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+    q.extend_from_slice(&0u16.to_be_bytes()); // ancount
+    q.extend_from_slice(&0u16.to_be_bytes()); // nscount
+    q.extend_from_slice(&0u16.to_be_bytes()); // arcount
+    for label in host.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(format!("invalid DNS label in '{host}'"));
+        }
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.push(0); // root
+    q.extend_from_slice(&qtype.to_be_bytes()); // QTYPE
+    q.extend_from_slice(&1u16.to_be_bytes()); // QCLASS IN
+    Ok(q)
+}
+
+/// Extract A and AAAA addresses from a DNS response, skipping the question section.
+fn parse_dns_answers(buf: &[u8]) -> Result<Vec<IpAddr>, String> {
+    if buf.len() < 12 {
+        return Err("dns response is truncated".to_string());
+    }
+    let qdcount = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+    let ancount = u16::from_be_bytes([buf[6], buf[7]]) as usize;
+    let mut pos = 12;
+    // Skip the question section: each question is a name followed by 4 bytes of type and class.
+    for _ in 0..qdcount {
+        pos = skip_dns_name(buf, pos)?;
+        pos = pos.checked_add(4).ok_or("dns offset overflow")?;
+        if pos > buf.len() {
+            return Err("dns question section overruns the packet".to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for _ in 0..ancount {
+        pos = skip_dns_name(buf, pos)?;
+        if pos + 10 > buf.len() {
+            return Err("dns answer record is truncated".to_string());
+        }
+        let rtype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+        let rdlen = u16::from_be_bytes([buf[pos + 8], buf[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlen > buf.len() {
+            return Err("dns rdata overruns the packet".to_string());
+        }
+        let rdata = &buf[pos..pos + rdlen];
+        match (rtype, rdlen) {
+            (1, 4) => out.push(IpAddr::from([rdata[0], rdata[1], rdata[2], rdata[3]])),
+            (28, 16) => {
+                let mut octets = [0u8; 16];
+                octets.copy_from_slice(rdata);
+                out.push(IpAddr::from(octets));
+            }
+            _ => {}
+        }
+        pos += rdlen;
+    }
+    if out.is_empty() {
+        return Err("trusted UDP resolver returned no address records".to_string());
+    }
+    Ok(out)
+}
+
+/// Advance past a (possibly compressed) DNS name and return the offset of the next field.
+fn skip_dns_name(buf: &[u8], mut pos: usize) -> Result<usize, String> {
+    loop {
+        let len = *buf.get(pos).ok_or("dns name overruns the packet")?;
+        if len == 0 {
+            return Ok(pos + 1);
+        }
+        // Two high bits set marks a compression pointer: 2 bytes, and the name ends here.
+        if len & 0xC0 == 0xC0 {
+            return Ok(pos + 2);
+        }
+        pos += 1 + len as usize;
+        if pos > buf.len() {
+            return Err("dns name overruns the packet".to_string());
+        }
+    }
 }
 
 fn is_private(addr: &IpAddr) -> bool {
@@ -509,5 +693,65 @@ mod tests {
         // No assertion on the environment: just prove the call cannot panic and fills a conclusion.
         let r = check_interference();
         assert!(!r.conclusion.is_empty());
+    }
+
+    #[test]
+    fn dns_query_is_well_formed() {
+        let q = build_dns_query("api.anthropic.com", "A").unwrap();
+        // Header, then the encoded name, then QTYPE/QCLASS.
+        assert_eq!(&q[0..2], &[0, 0]);
+        assert_eq!(u16::from_be_bytes([q[4], q[5]]), 1, "one question");
+        // 3 + 3 + 9 + 3 = the four labels, plus 3 bytes for the length prefixes and the root.
+        assert_eq!(q.len(), 12 + "api.anthropic.com".len() + 2 + 4);
+        assert_eq!(&q[12..16], &[3, b'a', b'p', b'i']);
+        // The last four bytes are QTYPE then QCLASS: A is 1.
+        let tail = &q[q.len() - 4..];
+        assert_eq!(u16::from_be_bytes([tail[0], tail[1]]), 1);
+        assert_eq!(u16::from_be_bytes([tail[2], tail[3]]), 1);
+    }
+
+    #[test]
+    fn dns_query_asks_for_aaaa_when_requested() {
+        let q = build_dns_query("api.anthropic.com", "AAAA").unwrap();
+        let tail = &q[q.len() - 4..];
+        assert_eq!(u16::from_be_bytes([tail[0], tail[1]]), 28);
+        assert!(build_dns_query("a.test", "MX").is_err());
+    }
+
+    #[test]
+    fn dns_query_rejects_bad_labels() {
+        assert!(build_dns_query("a..b", "A").is_err());
+        assert!(build_dns_query(&format!("{}.com", "x".repeat(64)), "A").is_err());
+    }
+
+    #[test]
+    fn dns_answers_are_parsed_across_compression() {
+        // Hand-built response: one A record whose name is a compression pointer back to the
+        // question, which is the shape every real resolver replies with.
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&[0, 0, 0x81, 0x80]); // id, flags (response, no error)
+        msg.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        msg.extend_from_slice(&1u16.to_be_bytes()); // ancount
+        msg.extend_from_slice(&0u16.to_be_bytes());
+        msg.extend_from_slice(&0u16.to_be_bytes());
+        // Question: "a.test" A IN
+        msg.extend_from_slice(&[1, b'a', 4, b't', b'e', b's', b't', 0]);
+        msg.extend_from_slice(&1u16.to_be_bytes());
+        msg.extend_from_slice(&1u16.to_be_bytes());
+        // Answer: pointer to offset 12, type A, class IN, ttl, rdlen 4, 1.2.3.4
+        msg.extend_from_slice(&[0xC0, 12]);
+        msg.extend_from_slice(&1u16.to_be_bytes());
+        msg.extend_from_slice(&1u16.to_be_bytes());
+        msg.extend_from_slice(&60u32.to_be_bytes());
+        msg.extend_from_slice(&4u16.to_be_bytes());
+        msg.extend_from_slice(&[1, 2, 3, 4]);
+
+        let addrs = parse_dns_answers(&msg).unwrap();
+        assert_eq!(addrs, vec!["1.2.3.4".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn dns_answers_reject_a_truncated_packet() {
+        assert!(parse_dns_answers(&[0, 0, 0]).is_err());
     }
 }

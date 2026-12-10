@@ -44,8 +44,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// nftables table name. Fixed so `nft list table inet hive_guard` is a reliable status probe.
-pub const NFT_TABLE: &str = "hive_guard";
+/// nftables table name. Fixed so `nft list table inet tether_guard` is a reliable status probe.
+pub const NFT_TABLE: &str = "tether_guard";
 
 /// Default ceiling on how long the block may be held after a wake before it is force-released.
 ///
@@ -461,7 +461,7 @@ impl Guard {
                         "firewall",
                         "delete",
                         "rule",
-                        "name=HiveGuard",
+                        "name=TetherGuard",
                     ],
                 ) {
                     Ok(_) => Ok(()),
@@ -533,9 +533,24 @@ impl Guard {
         if rules.is_empty() {
             return Err("no addresses to block".to_string());
         }
-        let file = std::env::temp_dir().join("tether-guard.pf.conf");
-        std::fs::write(&file, &rules).map_err(|e| format!("cannot write pf rules: {e}"))?;
-        let path = file.to_str().unwrap_or("/tmp/tether-guard.pf.conf");
+        // Persist the anchor rather than writing to /tmp: pf reads the anchor file when it is
+        // re-enabled (reboot, `pfctl -F all`), and a /tmp file may be gone by then, which would
+        // silently leave the machine with an empty block. If /etc is not writable the temp file is
+        // used and the loss of durability is logged instead of being hidden.
+        let path = match persist_pf_anchor(&rules) {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "cannot persist the pf anchor; using a temporary file (the block will not \
+                     survive a reboot)"
+                );
+                let file = std::env::temp_dir().join("tether-guard.pf.conf");
+                std::fs::write(&file, &rules).map_err(|e| format!("cannot write pf rules: {e}"))?;
+                file
+            }
+        };
+        let path = path.to_str().unwrap_or("/tmp/tether-guard.pf.conf");
         run("pfctl", &["-a", "tether", "-f", path])
             .map_err(|e| format!("pfctl could not load the anchor (root required): {e}"))?;
         // Loading an anchor only takes effect when pf is enabled.
@@ -558,7 +573,7 @@ impl Guard {
                 "firewall",
                 "delete",
                 "rule",
-                "name=HiveGuard",
+                "name=TetherGuard",
             ],
         );
         let mut added = 0usize;
@@ -573,7 +588,7 @@ impl Guard {
                     "firewall",
                     "add",
                     "rule",
-                    "name=HiveGuard",
+                    "name=TetherGuard",
                     "dir=out",
                     "action=block",
                     "protocol=TCP",
@@ -600,6 +615,50 @@ impl Guard {
         }
         Ok(())
     }
+}
+
+/// Where the macOS pf anchor lives. Fixed so `pfctl -a tether -s rules` and a reboot both work.
+#[cfg(target_os = "macos")]
+pub const PF_ANCHOR: &str = "/etc/pf.anchors/tether";
+
+/// The line that must exist in `/etc/pf.conf` for the anchor to be loaded at boot.
+#[cfg(target_os = "macos")]
+const PF_CONF_ANCHOR_LINE: &str = "anchor \"tether\"\n";
+
+/// Write the pf rules to [`PF_ANCHOR`] and make sure `/etc/pf.conf` references the anchor.
+///
+/// Returns the path to load with `pfctl -f`. Only called on macOS; on other platforms it is
+/// compiled out, so the Linux and Windows backends cannot accidentally depend on it.
+#[cfg(target_os = "macos")]
+fn persist_pf_anchor(rules: &str) -> Result<std::path::PathBuf, String> {
+    let anchor = std::path::PathBuf::from(PF_ANCHOR);
+    if let Some(parent) = anchor.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(&anchor, rules)
+        .map_err(|e| format!("cannot write {}: {e}", anchor.display()))?;
+
+    // `pfctl -a tether -f <file>` loads rules into the running anchor, but a reboot only restores
+    // anchors that /etc/pf.conf references. Appending the reference once makes the block survive.
+    let pf_conf = "/etc/pf.conf";
+    let current = std::fs::read_to_string(pf_conf).unwrap_or_default();
+    if !current.contains("anchor \"tether\"") {
+        let mut updated = current;
+        if !updated.ends_with('\n') && !updated.is_empty() {
+            updated.push('\n');
+        }
+        updated.push_str(PF_CONF_ANCHOR_LINE);
+        std::fs::write(pf_conf, updated)
+            .map_err(|e| format!("cannot add the tether anchor to {pf_conf}: {e}"))?;
+        tracing::info!("added `anchor \"tether\"` to {pf_conf} so the block survives a reboot");
+    }
+    Ok(anchor)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn persist_pf_anchor(_rules: &str) -> Result<std::path::PathBuf, String> {
+    Err("pf is a macOS backend".to_string())
 }
 
 /// True when `program` is on PATH. Used to turn "tool missing" into a clear message instead of an

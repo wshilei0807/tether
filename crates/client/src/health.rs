@@ -9,6 +9,7 @@
 //! take, including the relay fallback, without spending tokens.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -143,6 +144,10 @@ pub struct Monitor {
     /// True when `TETHER_HEALTH_INTERVAL_SECS` pinned the interval; disables the adaptive cadence.
     interval_pinned: bool,
     state: RwLock<Inner>,
+    /// Wall-clock vs monotonic-clock sampler, used to notice a suspend between two ticks.
+    clock: Mutex<crate::power::Clock>,
+    /// Probe outcomes over the last 24 h, so "is it up now" can be answered as "has it been up".
+    history: Arc<crate::history::LineHistory>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,18 +199,32 @@ impl Monitor {
                 last_ok_at: None,
                 healthy_since: None,
             }),
+            clock: Mutex::new(crate::power::Clock::new()),
+            history: Arc::new(crate::history::LineHistory::open(
+                crate::history::LineHistory::default_path(),
+            )),
         }
+    }
+
+    /// The availability history, for the `/line/history` endpoint and `tether line history`.
+    pub fn history(&self) -> crate::history::History {
+        self.history.snapshot(chrono::Utc::now().timestamp())
     }
 
     /// Run one probe and reconcile the guard. Returns the new health snapshot.
     pub async fn probe(&self, inflight: usize) -> Health {
         // A wake hold or an over-long engagement is released here rather than in a separate timer,
         // so there is exactly one place that can release the block.
+        //
+        // Both guard calls below shell out (`nft`, `pfctl`, `netsh`) or run blocking DNS, which
+        // would stall every other task on the runtime while the probe waits. They are moved to the
+        // blocking pool; the guard itself is thread-safe.
         self.guard.check_backstop();
 
         let enabled = self.state.read().await.enabled;
         if !enabled {
-            let _ = self.guard.disengage();
+            let guard = self.guard.clone();
+            let _ = tokio::task::spawn_blocking(move || guard.disengage()).await;
             let mut inner = self.state.write().await;
             inner.state = LinkState::Unknown;
             inner.last_error = None;
@@ -230,7 +249,8 @@ impl Monitor {
                     inner.healthy_since = Some(Instant::now());
                 }
                 // The link is back: let the client reach the provider directly again.
-                if let Err(e) = self.guard.disengage() {
+                let guard = self.guard.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || guard.disengage()).await {
                     tracing::warn!(error = %e, "cannot remove the egress block");
                 }
                 if recovered {
@@ -246,14 +266,37 @@ impl Monitor {
                 inner.state = LinkState::Down;
                 inner.last_error = Some(e.to_string());
                 inner.healthy_since = None;
-                if let Err(e) = self.guard.engage(&self.block_hosts) {
+                // Resolving the block list and installing the filter both block; keep them off the
+                // runtime so a slow DNS lookup cannot delay every in-flight request.
+                let guard = self.guard.clone();
+                let hosts = self.block_hosts.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || guard.engage(&hosts)).await {
                     // The guard already logged the honest degradation; this adds the caller's view.
                     tracing::warn!(error = %e, "engage failed, reconnect will be unprotected");
                 }
             }
         }
         inner.last_probe_ms = Some(elapsed);
-        self.snapshot(&inner, inflight)
+        let snapshot = self.snapshot(&inner, inflight);
+        // Record after the snapshot so the record reflects the same outcome the caller saw. A
+        // disabled link is not an outage, so it is not recorded.
+        self.history.record(crate::history::ProbeRecord {
+            at: chrono::Utc::now().timestamp(),
+            ok: snapshot.state == LinkState::Healthy,
+            path: snapshot.last_path.clone(),
+            ms: snapshot.last_probe_ms,
+            error: snapshot.last_error.clone(),
+            line: Some(
+                match snapshot.line {
+                    LineStatus::Off => "off",
+                    LineStatus::Syncing => "syncing",
+                    LineStatus::Degraded => "degraded",
+                    LineStatus::Primary => "primary",
+                }
+                .to_string(),
+            ),
+        });
+        snapshot
     }
 
     /// Tell the monitor the machine is about to suspend.
@@ -268,6 +311,20 @@ impl Monitor {
     /// most the guard's hold cap.
     pub fn woke(&self) {
         self.guard.woke();
+    }
+
+    /// Engage the guard now, asynchronously, because a resume may happen while the network is still
+    /// reconfiguring. Blocking here keeps the runtime responsive.
+    async fn engage_now(&self, reason: &str) {
+        let guard = self.guard.clone();
+        let hosts = self.block_hosts.clone();
+        match tokio::task::spawn_blocking(move || guard.engage(&hosts)).await {
+            Ok(Ok(n)) => tracing::info!(count = n, reason, "routeguard: engaged on wake"),
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, reason, "routeguard: wake engage failed, reconnect will be unprotected")
+            }
+            Err(e) => tracing::warn!(error = %e, reason, "routeguard: wake engage task failed"),
+        }
     }
 
     /// Get a ticket and open a tunnel, then close it. This is the whole data path minus the prompt.
@@ -294,6 +351,23 @@ impl Monitor {
     pub async fn run(self: Arc<Self>, inflight: Arc<std::sync::atomic::AtomicUsize>) {
         // Probe immediately so a broken link is caught before the first request.
         loop {
+            // Compare the two clocks before probing. If the machine slept since the last tick, the
+            // tunnel state and the network are both stale, and a probe would very likely fail
+            // *after* the machine had already been awake for a while with nothing blocked. Engaging
+            // first closes that window: the block goes up before the first post-wake probe, then
+            // the probe decides whether it can come down again.
+            let slept = {
+                let mut clock = self.clock.lock().unwrap();
+                clock.tick()
+            };
+            if let Some(gap) = slept {
+                tracing::info!(
+                    slept_secs = gap.as_secs(),
+                    "detected a suspend; engaging the guard before the first post-wake probe"
+                );
+                self.engage_now("suspended since the last tick").await;
+                self.guard.woke();
+            }
             let n = inflight.load(std::sync::atomic::Ordering::Relaxed);
             let health = self.probe(n).await;
             tracing::debug!(
@@ -330,7 +404,8 @@ impl Monitor {
             }
         }
         if !enabled {
-            let _ = self.guard.disengage();
+            let guard = self.guard.clone();
+            let _ = tokio::task::spawn_blocking(move || guard.disengage()).await;
         }
         self.probe(inflight).await
     }

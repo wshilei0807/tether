@@ -68,7 +68,9 @@ impl Config {
     /// The provider hosts whose direct egress is blocked while the link is down.
     ///
     /// Precedence: `TETHER_GUARD_HOSTS` (comma separated, replaces everything) → the state file's
-    /// `block_hosts_override` / `block_hosts_extra` → the built-in [`crate::domains`] list.
+    /// `block_hosts_override` / `block_hosts_extra` → the built-in [`crate::domains`] list, with the
+    /// server-delivered list unioned on top. The delivered list is additive on purpose: a control
+    /// plane can widen the block but never narrow it.
     pub fn block_hosts(&self) -> Vec<String> {
         if let Ok(list) = std::env::var("TETHER_GUARD_HOSTS") {
             let hosts: Vec<String> = list
@@ -80,9 +82,10 @@ impl Config {
                 return hosts;
             }
         }
-        crate::domains::effective_block_hosts(
+        let local = crate::domains::effective_block_hosts(
             &self.state.block_hosts_extra,
             &self.state.block_hosts_override,
-        )
+        );
+        tether_proto::policy::merge_guard_hosts(&local, &self.state.guard_hosts_remote)
     }
 }

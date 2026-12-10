@@ -393,4 +393,90 @@ code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$G
   -d '{"model":"claude-sonnet-4-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}')
 [ "$code" = "200" ] || fail "unblocked version should be served again, got $code"
 
+# ---- operator-delivered guard hosts -----------------------------------------
+# The list is additive: a host the operator pushes must end up in the effective block list, and the
+# built-in provider hosts must still be there. A control plane that could shrink the list would be a
+# single point of failure for the whole "no accidental direct egress" property.
+log "the operator-delivered guard host list is additive and reaches the client"
+# Promote this run's account to admin. The e2e server does not set TETHER_ADMIN_EMAIL, and the admin
+# surface is exactly what this block is testing; the promotion mirrors what that variable does at
+# registration. psql runs inside whichever local Postgres container is serving DB_URL, so the script
+# does not depend on a client package or on one particular container name.
+pg_container() {
+  local port="${DB_URL##*:}"; port="${port%%/*}"
+  local c
+  for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do
+    if docker port "$c" 2>/dev/null | grep -q ":$port\b"; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+PG_CONTAINER=$(pg_container) || \
+  fail "cannot find a Postgres container publishing port ${DB_URL##*:} (set DB_URL or start one)"
+docker exec "$PG_CONTAINER" psql -U tether -d tether -q -c \
+  "UPDATE accounts SET role = 'admin' WHERE id = '$ACCOUNT'" >/dev/null 2>&1 || \
+  fail "cannot promote the e2e account to admin (container $PG_CONTAINER)"
+# The role is baked into the bearer token, so a new token is needed after the promotion.
+TOKEN=$(curl -fsS -m 30 -X POST "$API/api/v1/auth/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$email\",\"password\":\"hunter2hunter2\"}" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+
+# The revision is persistent, so the assertion is on the *increment*: an absolute value would only
+# pass on a fresh database and would hide a write path that forgot to bump it.
+before_rev=$(curl -fsS -m 30 "$API/api/v1/guard/hosts" -H "authorization: Bearer $TOKEN" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["revision"])')
+
+code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X PUT "$API/api/v1/admin/guard/hosts" \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"hosts":["pushed.example","API.Anthropic.com","*.wildcard.example","not a host"]}')
+[ "$code" = "200" ] || fail "an admin must be able to push guard hosts, got $code"
+pushed=$(curl -fsS -m 30 "$API/api/v1/guard/hosts" -H "authorization: Bearer $TOKEN" |
+  python3 -c 'import sys,json;d=json.load(sys.stdin);print(d["revision"], ",".join(sorted(d["hosts"])))')
+[ "$pushed" = "$((before_rev + 1)) api.anthropic.com,pushed.example" ] ||
+  fail "the delivered list should be normalised, sanitised and bump the revision from $before_rev, got '$pushed'"
+
+# A non-admin must not be able to write it, or any user could widen the block for everyone. The node
+# token is not an account token at all, so it must be refused outright.
+code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X PUT "$API/api/v1/admin/guard/hosts" \
+  -H "authorization: Bearer $NODE_TOKEN" -H 'content-type: application/json' \
+  -d '{"hosts":["evil.example"]}')
+[ "$code" = "401" ] || [ "$code" = "403" ] || fail "a non-admin must not push guard hosts, got $code"
+
+# The client caches the list in its state file and unions it with the built-in one. The gateway is
+# already running, so this exercises the CLI's own fetch + persist path, which is what `tether guard
+# sync` is for; the running gateway picked the list up at start-up.
+TETHER_CLIENT_STATE="$WORK/client.toml" ./target/debug/tether guard sync >/dev/null ||
+  fail "tether guard sync failed"
+effective=$(TETHER_CLIENT_STATE="$WORK/client.toml" ./target/debug/tether guard hosts)
+printf '%s' "$effective" | grep -q "pushed.example" ||
+  fail "the delivered host did not reach the effective list: $effective"
+printf '%s' "$effective" | grep -q "api.anthropic.com" ||
+  fail "the built-in hosts must survive a delivered list: $effective"
+
+log "the availability history records probes and reports a window"
+hist=$(curl -fsS -m 30 "http://127.0.0.1:$GW_PORT/line/history" |
+  python3 -c '
+import sys, json
+h = json.load(sys.stdin)
+recs = h.get("records") or []
+wins = h.get("windows") or []
+if not recs:
+    print("no probe records", file=sys.stderr); sys.exit(1)
+if not any(w["seconds"] == 3600 and w["probes"] > 0 for w in wins):
+    print("no populated 1h window", file=sys.stderr); sys.exit(1)
+day = next(w for w in wins if w["seconds"] == 86400)
+print("records", len(recs), "day", day["availability"])
+')
+printf '%s' "$hist" | grep -q "^records" || fail "unexpected history payload: $hist"
+
+log "the diagnostics endpoint answers in the same shape as tether doctor"
+curl -fsS -m 60 "http://127.0.0.1:$GW_PORT/diagnostics" |
+  python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+for key in ("egress", "dns", "interference"):
+    if key not in d:
+        print("missing " + key, file=sys.stderr); sys.exit(1)
+print("ok")
+' >/dev/null || fail "the diagnostics endpoint is missing a section"
+
 log "PASS"

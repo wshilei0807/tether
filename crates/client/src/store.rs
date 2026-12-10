@@ -36,6 +36,17 @@ pub struct State {
     /// means a larger leak surface.
     #[serde(default)]
     pub block_hosts_override: Vec<String>,
+    /// Hosts the control plane delivered, cached so the guard still blocks them when the control
+    /// plane is unreachable — which is exactly when the block matters.
+    #[serde(default)]
+    pub guard_hosts_remote: Vec<String>,
+    /// Revision of [`Self::guard_hosts_remote`]. A list only replaces the cache when this is newer,
+    /// so a lagging replica or a rollback cannot undo a fresher list.
+    #[serde(default)]
+    pub guard_hosts_revision: i64,
+    /// When the delivered list was last refreshed, for display.
+    #[serde(default)]
+    pub guard_hosts_fetched_at: Option<String>,
     /// Claude Code / GPT CLI version policy. Kept in the state file so it survives upgrades and so
     /// `tether claude hold|block|pin` persists across restarts.
     #[serde(default)]
