@@ -19,6 +19,9 @@ cd "$ROOT"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+# Same default as the script under test; the fixtures below build a branch with this name.
+BRANCH=${BRANCH:-main}
+
 pass() { printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
 fail() { printf '  \033[31mFAIL\033[0m  %s\n' "$1" >&2; exit 1; }
 
@@ -133,22 +136,42 @@ check_verdict "one of two failed" \
 echo "== auto-deploy: refuses a checkout with commits CI never saw =="
 # `git merge --ff-only` exits 0 as a no-op when HEAD is *ahead* of the remote, so trusting its status
 # would build a local commit CI never approved while the log claimed the approved one. Reproduce that
-# shape: a clone of this repository with one extra local commit, so origin is a real authenticated
-# URL that fetches fine and the only difference is HEAD being ahead.
-ORIGIN=$(git config --get remote.origin.url)
-git clone -q --no-hardlinks "$ROOT" "$WORK/clone"
+# shape offline: a bare repository as origin, a clone of it, and one extra commit in the clone. The
+# fast-forward check runs before the CI gate, so this needs no network at all.
+git init -q --bare "$WORK/origin.git"
+git clone -q "$WORK/origin.git" "$WORK/seed"
+(
+  cd "$WORK/seed"
+  git config user.email t@example.com
+  git config user.name test
+  git checkout -q -b "$BRANCH"
+  echo one >a.txt && git add a.txt && git commit -qm one
+  git push -q origin "$BRANCH"
+)
+git clone -q "$WORK/origin.git" "$WORK/clone"
 (
   cd "$WORK/clone"
   git config user.email t@example.com
   git config user.name test
-  git remote set-url origin "$ORIGIN"
-  git fetch -q origin
+  git checkout -q "$BRANCH"
   echo x >local-only.txt && git add local-only.txt && git commit -qm "local only"
 )
 mkdir -p "$WORK/state"
 expect_fail "it has local commits CI never saw" \
   "auto-deploy refuses to build a commit ahead of origin" \
   env STATE_DIR="$WORK/state" DRY_RUN=1 ./scripts/auto-deploy.sh --repo "$WORK/clone"
+
+echo "== auto-deploy: reports a non-GitHub origin as such, not as a missing credential =="
+# The CI gate is the only part that needs the token, so it runs after the local checks. That reordering
+# is only worth having if the message still names the real problem: an origin this script cannot read
+# the runs from is a *URL* problem, and saying "no token" instead would send an operator looking for a
+# credential that was never the issue. A bare local path as origin reproduces that shape offline.
+git clone -q "$WORK/origin.git" "$WORK/clone-clean"
+git -C "$WORK/clone-clean" checkout -q "$BRANCH"
+mkdir -p "$WORK/state-clean"
+expect_fail "is not an authenticated https://<token>@github.com/owner/repo URL" \
+  "auto-deploy names an unreadable origin URL instead of blaming the token" \
+  env STATE_DIR="$WORK/state-clean" DRY_RUN=1 ./scripts/auto-deploy.sh --repo "$WORK/clone-clean"
 
 echo "== auto-deploy: hold file stops the loop =="
 mkdir -p "$WORK/state-held"

@@ -73,32 +73,34 @@ cd "$ROOT"
 # that can fall out of sync. It is never printed.
 REMOTE_URL=$(git config --get remote.origin.url || true)
 [ -n "$REMOTE_URL" ] || die "no origin remote configured"
-case "$REMOTE_URL" in
-  https://*@github.com/*) ;;
-  *) die "origin is not an authenticated GitHub https URL: cannot read CI status" ;;
-esac
 
 # Split the URL by hand rather than with a regex: lazy quantifiers do not exist in POSIX ERE, and a
-# regex that half-matches a token is worse than none.
-userinfo=${REMOTE_URL#https://}
-userinfo=${userinfo%%@*}
-REPO_PATH=${REMOTE_URL##*github.com}
-REPO_PATH=${REPO_PATH#/}
-REPO_PATH=${REPO_PATH#:}
-REPO_PATH=${REPO_PATH%.git}
+# regex that half-matches a token is worse than none. The token is only *required* at the CI gate
+# below; the local checks (dirty tree, fast-forward) run first so that a problem with the checkout is
+# reported as such instead of as a credential problem.
+userinfo=""
+REPO_PATH=""
 TOKEN=""
-case "$userinfo" in
-  *:*) TOKEN=${userinfo#*:} ;;
-  *) TOKEN=$userinfo ;;
+case "$REMOTE_URL" in
+  https://*@github.com/*)
+    userinfo=${REMOTE_URL#https://}
+    userinfo=${userinfo%%@*}
+    REPO_PATH=${REMOTE_URL##*github.com}
+    REPO_PATH=${REPO_PATH#/}
+    REPO_PATH=${REPO_PATH#:}
+    REPO_PATH=${REPO_PATH%.git}
+    case "$userinfo" in
+      *:*) TOKEN=${userinfo#*:} ;;
+      *) TOKEN=$userinfo ;;
+    esac
+    ;;
 esac
-case "$REPO_PATH" in
-  */*) ;;
-  *) die "could not parse owner/repo from the origin URL" ;;
-esac
-[ -n "$TOKEN" ] || die "no token in the origin URL; cannot read the CI status"
 
 git fetch --quiet origin "$BRANCH" || die "git fetch failed"
-REMOTE_SHA=$(git rev-parse "origin/$BRANCH")
+# A detached HEAD or a shallow single-branch clone may not have the remote-tracking ref; say that
+# rather than letting `set -e` exit 128 with no explanation.
+REMOTE_SHA=$(git rev-parse "origin/$BRANCH" 2>/dev/null) ||
+  die "origin/$BRANCH does not exist after fetching; is this a full checkout of $BRANCH?"
 LOCAL_SHA=$(git rev-parse HEAD)
 DEPLOYED_SHA=$(cat "$DEPLOYED_REV_FILE" 2>/dev/null || true)
 
@@ -128,7 +130,16 @@ if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
 fi
 
 # CI gate. The legacy commit-status API is empty on an Actions repository, so ask for the runs of
-# this exact commit and require a completed success from the named workflow.
+# this exact commit and require a completed success from the named workflow. This is the first point
+# that needs the token, and needing it here rather than earlier keeps the diagnostics honest: an SSH
+# or local origin is reported as an unusable URL, and only a URL that did carry an owner/repo but no
+# token is reported as a missing credential. Neither message echoes the URL, which holds the token.
+case "$REPO_PATH" in
+  */*) ;;
+  *) die "origin is not an authenticated https://<token>@github.com/owner/repo URL; cannot read the CI status" ;;
+esac
+[ -n "$TOKEN" ] || die "origin URL has no token for $REPO_PATH; cannot read the CI status"
+
 api() {
   curl -fsS --max-time 20 \
     -H "authorization: Bearer $TOKEN" \
