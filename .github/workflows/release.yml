@@ -48,13 +48,31 @@ jobs:
 
       - name: Smoke-test the archive
         run: |
+          set -euo pipefail
           cd dist
-          sha256sum -c SHA256SUMS --ignore-missing
+          sha256sum -c SHA256SUMS
           tmp=$(mktemp -d)
-          if [ -f ./*.zip ]; then unzip -q ./*.zip -d "$tmp"; else tar xzf ./*.tar.gz -C "$tmp"; fi
-          "$tmp"/*/bin/tether --version
-          "$tmp"/*/bin/tetherd --version
-          "$tmp"/*/bin/tether-server --version
+          if ls ./*.zip >/dev/null 2>&1; then
+            unzip -q ./*.zip -d "$tmp"
+          else
+            tar xzf ./*.tar.gz -C "$tmp"
+          fi
+          bin=$(find "$tmp" -type d -name bin | head -1)
+          ls -l "$bin"
+          case "${{ matrix.target }}" in
+            *windows*)
+              # A Windows archive cannot execute on this runner, so prove each expected program is
+              # a real PE32+ image rather than assuming the build produced one.
+              for prog in tether tetherd tether-server; do
+                file "$bin/$prog.exe" | grep -q "PE32+ executable"
+              done
+              ;;
+            *)
+              for prog in tether tetherd tether-server; do
+                "$bin/$prog" --version
+              done
+              ;;
+          esac
 
       - uses: actions/upload-artifact@v4
         with:
