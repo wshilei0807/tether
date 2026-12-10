@@ -48,7 +48,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          # The runner is part of the key. A cached mimalloc object built against 24.04's headers
+          # references __isoc23_strtol and will not link on 22.04, so switching runners must
+          # invalidate the cache rather than surface as an undefined symbol.
+          key: release-${{ matrix.target }}-${{ matrix.runner }}
 
       - name: Build archive
         run: ./scripts/package.sh --target ${{ matrix.target }}
