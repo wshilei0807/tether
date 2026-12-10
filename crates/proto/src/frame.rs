@@ -224,9 +224,15 @@ pub fn is_identifying_header(name: &str) -> bool {
 
 /// Internal gateway headers. They are meaningful between Tether and the node and must never reach the
 /// provider.
+///
+/// The `x-hive-` / `x-veil-` prefixes are the platform's pre-rename names. They are still stripped
+/// because the two ends of a line are upgraded independently: a node built before the rename can
+/// still be on the other side of a tunnel, and the node explicitly does not trust the far end. The
+/// rename once collapsed these three cases into a single duplicated prefix, which let a legacy
+/// `x-hive-gateway-token` reach the provider; the test below pins all three.
 pub fn is_internal_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("x-tether-") || name.starts_with("x-tether-")
+    name.starts_with("x-tether-") || name.starts_with("x-hive-") || name.starts_with("x-veil-")
 }
 
 #[cfg(test)]
@@ -293,5 +299,22 @@ mod tests {
         assert!(is_internal_header("x-tether-trace"));
         assert!(is_internal_header("X-Tether-Model"));
         assert!(!is_internal_header("x-stainless-package-version"));
+    }
+
+    /// The rename from Hive/Veil to Tether had to keep stripping the old prefixes: nodes and clients
+    /// are upgraded independently, so an old `x-hive-*` header can still arrive at a new node. The
+    /// rename once left two identical `x-tether-` branches here, so this asserts each prefix on its
+    /// own rather than one representative name.
+    #[test]
+    fn every_generation_of_internal_header_is_stripped() {
+        for name in [
+            "x-tether-gateway-token",
+            "x-hive-gateway-token",
+            "x-veil-gateway-token",
+            "X-Hive-Trace",
+            "X-Veil-Model",
+        ] {
+            assert!(is_internal_header(name), "{name} must be stripped");
+        }
     }
 }

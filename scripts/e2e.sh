@@ -44,12 +44,39 @@ wait_http() {
 }
 
 cd "$ROOT"
+
+# Every port below is fixed, so a leftover process from an earlier run would make this run test
+# something other than the code under test. Refuse to start instead of silently reusing it: a stale
+# fixture on the upstream port once let the whole script pass while its own fixture had crashed.
+log "checking that the e2e ports are free"
+for port in "$API_PORT" "$API2_PORT" "$RELAY_PORT" "$((RELAY_PORT + 1))" \
+  "$NODE_PORT" "$GW_PORT" "$RELAY_GW_PORT" "$UPSTREAM_PORT"; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    fail "port $port is already in use; stop the process that owns it (or set the *_PORT env vars) and rerun"
+  fi
+done
+
 log "building binaries"
 cargo build --quiet -p tether-server -p tether-node -p tether-client
 
 log "starting fake upstream on :$UPSTREAM_PORT"
 python3 scripts/fake_upstream.py "$UPSTREAM_PORT" >"$WORK/upstream.log" 2>&1 &
-PIDS+=($!)
+UPSTREAM_PID=$!
+PIDS+=("$UPSTREAM_PID")
+# The pid in the readiness reply must be the pid we started. Otherwise the fixture died (a port
+# conflict, a syntax error) and something else is answering on its port.
+upstream_pid=""
+for _ in $(seq 1 50); do
+  upstream_pid=$(curl -fsS -m 1 "http://127.0.0.1:$UPSTREAM_PORT/__ping" 2>/dev/null |
+    python3 -c 'import sys,json;print(json.load(sys.stdin)["pid"])' 2>/dev/null || true)
+  [ "$upstream_pid" = "$UPSTREAM_PID" ] && break
+  kill -0 "$UPSTREAM_PID" 2>/dev/null || break
+  sleep 0.2
+done
+if [ "$upstream_pid" != "$UPSTREAM_PID" ]; then
+  echo "--- upstream.log ---" >&2; cat "$WORK/upstream.log" >&2
+  fail "the fake upstream did not come up on :$UPSTREAM_PORT (expected pid $UPSTREAM_PID, got '${upstream_pid:-none}')"
+fi
 
 log "starting control plane on :$API_PORT"
 TETHER_HTTP_ADDR="127.0.0.1:$API_PORT" \
@@ -341,17 +368,22 @@ code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$G
 log "the consumer's network identity does not reach the provider"
 # These are what a proxy or CDN in front of the consumer would add. If any of them survives the
 # tunnel, the provider learns the consumer's real address and the line stops meaning anything.
+# The legacy `x-hive-*` / `x-veil-*` names are included because a consumer can still run a client
+# built before the rename; the stripping has to cover both generations.
 resp=$(curl -fsS -m 60 -X POST "http://127.0.0.1:$GW_PORT/v1/messages" \
   -H 'content-type: application/json' \
   -H 'x-forwarded-for: 203.0.113.9' \
   -H 'x-real-ip: 203.0.113.9' \
   -H 'forwarded: for=203.0.113.9' \
   -H 'true-client-ip: 203.0.113.9' \
+  -H 'x-hive-gateway-token: leaked' \
+  -H 'x-veil-model: leaked' \
   -d '{"model":"claude-sonnet-4-5","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}')
 printf '%s' "$resp" | python3 -c '
 import sys, json
 seen = json.load(sys.stdin).get("seen_headers") or {}
-leaked = [h for h in ("x-forwarded-for", "x-real-ip", "forwarded", "true-client-ip") if h in seen]
+leaked = [h for h in ("x-forwarded-for", "x-real-ip", "forwarded", "true-client-ip",
+                      "x-hive-gateway-token", "x-veil-model") if h in seen]
 if leaked:
     print("leaked: " + ", ".join(leaked), file=sys.stderr)
     sys.exit(1)

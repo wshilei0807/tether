@@ -37,8 +37,6 @@ section "binary"
 
 if [ -n "${TETHER_BIN:-}" ] && [ -x "$TETHER_BIN" ]; then
   BIN="$TETHER_BIN"
-elif [ -n "${TETHER_BIN:-}" ] && [ -x "$TETHER_BIN" ]; then
-  BIN="$TETHER_BIN"
 elif command -v tether >/dev/null 2>&1; then
   BIN="$(command -v tether)"
 elif [ -x "./target/release/tether" ]; then
@@ -62,7 +60,7 @@ fi
 # ---------------------------------------------------------------------------
 section "configuration"
 
-STATE="${TETHER_CLIENT_STATE:-${TETHER_CLIENT_STATE:-${XDG_CONFIG_HOME:-$HOME/.config}/tether/client.toml}}"
+STATE="${TETHER_CLIENT_STATE:-${XDG_CONFIG_HOME:-$HOME/.config}/tether/client.toml}"
 if [ -f "$STATE" ]; then
   pass "state file: $STATE"
   perms="$(stat -c '%a' "$STATE" 2>/dev/null || stat -f '%Lp' "$STATE" 2>/dev/null || echo '?')"

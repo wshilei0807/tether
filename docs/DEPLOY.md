@@ -238,3 +238,26 @@ survives upgrades.
   kicked so it has to reconnect with the new one.
 * `POST /api/v1/admin/accounts/{id}/suspend` revokes all of that account's live sessions and blocks
   new ones.
+
+## 7. Behind an existing host nginx, with a download page
+
+`docker-compose.host-nginx.yml` is the single-host shape for a machine whose 80/443 already belong
+to another site. The API publishes only a loopback port and the host nginx terminates TLS. Change
+`API_PORT` in `.env` and point the vhost's `proxy_pass` at `127.0.0.1:$API_PORT`.
+
+Two things about that shape are easy to get wrong, and both were observed in practice:
+
+* **Exactly one trusted proxy.** With the bundled nginx *and* the host nginx in front, two hops
+  append `X-Forwarded-For` and the throttle key becomes the inner proxy's address for every client.
+  The host-nginx compose file therefore publishes loopback only and sets `TETHER_TRUST_PROXY=true`
+  for that single hop.
+* **The release archives are served by the web server, not the API.** They live in a plain directory
+  (`/var/www/tether/download/` in the reference deployment) with a `/download/` location in front of
+  them. The API never sees those requests, so a large download cannot occupy an API worker.
+
+The download page itself is a static `index.html` next to that directory. Keep the version in the
+page's links and the archives' file names in step with `version` in `Cargo.toml`: a tag triggers the
+Release workflow, which names its artefacts `tether-<version>-<target>` from that field, so a page
+that hard-codes an older number will hand out a 404. The three links to check after a release are the
+two archives and `SHA256SUMS`; `sha256sum -c SHA256SUMS` in the download directory is the quickest
+verification that the page and the files agree.

@@ -89,9 +89,11 @@ identification counts.
 The gateway strips the consumer's network identity before a request enters the tunnel: `forwarded`,
 `x-forwarded-for`, `x-real-ip`, `true-client-ip`, the Cloudflare/Fastly/Azure variants and the rest.
 The node strips them again on the way out, because the tunnel is reachable by any client holding a
-ticket and the node cannot trust the far end. Internal `x-tether-*` / `x-tether-*` headers are dropped
-too. The result is that the provider sees the sharing node's egress and the consumer's own address
-never leaves the machine — the e2e test asserts this with a real request.
+ticket and the node cannot trust the far end. Internal gateway headers are dropped too — the current
+`x-tether-*` names and the `x-hive-*` / `x-veil-*` ones from before the rename, because the two ends
+of a line are upgraded independently. The result is that the provider sees the sharing node's egress
+and the consumer's own address never leaves the machine — the e2e test asserts this with a real
+request.
 
 A closed lid is treated as a risk, not a pause. Every monitor tick compares the wall clock against
 the monotonic clock; the monotonic clock stops during a suspend while the wall clock does not, so a
@@ -136,5 +138,11 @@ one-liner that satisfies it:
 docker run -d --rm --name tether-pg -p 55432:5432 \
   -e POSTGRES_USER=tether -e POSTGRES_PASSWORD=tether -e POSTGRES_DB=tether postgres:16-alpine
 ```
+
+The script refuses to start when one of its fixed ports is already in use, and it checks that the
+fixture answering on the upstream port is the process it started. Both guards exist because a stale
+fixture on that port once let the whole run pass while its own fixture had crashed on bind — a green
+run that tested nothing. The `*_PORT` environment variables move the ports if a conflict is
+legitimate.
 
 CI runs all four checks on every push (`.github/workflows/ci.yml`).
