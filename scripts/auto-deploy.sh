@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Deploy `main` automatically when — and only when — CI has proven that commit green.
+#
+# Why this shape, and not the two obvious alternatives:
+#
+# * A self-hosted GitHub Actions runner means an inbound agent on the production box. This host has
+#   two cores and under a gigabyte of RAM; an agent would compete with the control plane it is
+#   deploying, and it would hold a credential that can execute arbitrary code from the repository.
+# * A CI job that SSHes in needs the host's key stored in GitHub, plus inbound SSH, for a payoff no
+#   better than the third option.
+# * A local timer that polls the remote costs one fetch per tick, needs no new credential (it reuses
+#   the one already in `.git/config`), opens no port, and leaves the build on the machine that will
+#   run the result. The deploy script refuses to recreate a service it could not build and rolls
+#   back when the new one does not come up healthy, so a bad commit does not stay live.
+#
+# The CI gate is the part that matters: pushing to `main` is not permission to deploy. This script
+# reads the workflow runs for the exact commit and refuses anything that is not a completed success,
+# so a red test or a build still in progress simply waits for the next tick.
+#
+# It also has to be able to stop. After MAX_FAILURES consecutive deploy failures it writes a hold
+# file and every later tick exits quietly until an operator removes it. A deployment loop that
+# retries a broken commit forever is a way to keep the line flapping at 3am.
+#
+# Usage: scripts/auto-deploy.sh [--repo DIR]
+#
+# Environment:
+#   BRANCH        branch to follow (default: main)
+#   CI_WORKFLOW   workflow name that must be green (default: CI)
+#   STATE_DIR     deployed revision, failure count and hold file (default: /var/lib/tether)
+#   DEPLOY_SCRIPT script that does the work (default: <repo>/scripts/deploy-host-nginx.sh)
+#   MAX_FAILURES  consecutive deploy failures before holding (default: 3)
+#   DRY_RUN       set to 1 to report the decision without deploying
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[ "${1:-}" = "--repo" ] && ROOT=$(cd "$2" && pwd)
+BRANCH=${BRANCH:-main}
+CI_WORKFLOW=${CI_WORKFLOW:-CI}
+STATE_DIR=${STATE_DIR:-/var/lib/tether}
+DEPLOY_SCRIPT=${DEPLOY_SCRIPT:-$ROOT/scripts/deploy-host-nginx.sh}
+MAX_FAILURES=${MAX_FAILURES:-3}
+
+DEPLOYED_REV_FILE=$STATE_DIR/deployed-rev
+FAILURES_FILE=$STATE_DIR/deploy-failures
+HOLD_FILE=$STATE_DIR/auto-deploy.hold
+# The commit whose CI already failed. Remembered so the tick logs the rejection once instead of
+# every five minutes until somebody pushes a fix.
+REJECTED_FILE=$STATE_DIR/ci-rejected
+LOG_TAG=tether-autodeploy
+
+log() { printf '%s: %s\n' "$LOG_TAG" "$*"; }
+warn() { printf '%s: WARN: %s\n' "$LOG_TAG" "$*" >&2; }
+die() { printf '%s: ERROR: %s\n' "$LOG_TAG" "$*" >&2; exit 1; }
+
+mkdir -p "$STATE_DIR"
+
+# One deploy at a time. Two ticks overlapping (a build takes minutes on this host) would race on the
+# same image tag and the same containers.
+exec 9>"$STATE_DIR/auto-deploy.lock"
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || { log "another run holds the lock; skipping"; exit 0; }
+fi
+
+if [ -f "$HOLD_FILE" ]; then
+  log "held: $(cat "$HOLD_FILE") — remove $HOLD_FILE to resume"
+  exit 0
+fi
+
+cd "$ROOT"
+[ -d .git ] || die "$ROOT is not a git checkout"
+
+# The token is already in the remote URL; read it from there rather than introducing a second secret
+# that can fall out of sync. It is never printed.
+REMOTE_URL=$(git config --get remote.origin.url || true)
+[ -n "$REMOTE_URL" ] || die "no origin remote configured"
+case "$REMOTE_URL" in
+  https://*@github.com/*) ;;
+  *) die "origin is not an authenticated GitHub https URL: cannot read CI status" ;;
+esac
+
+# Split the URL by hand rather than with a regex: lazy quantifiers do not exist in POSIX ERE, and a
+# regex that half-matches a token is worse than none.
+userinfo=${REMOTE_URL#https://}
+userinfo=${userinfo%%@*}
+REPO_PATH=${REMOTE_URL##*github.com}
+REPO_PATH=${REPO_PATH#/}
+REPO_PATH=${REPO_PATH#:}
+REPO_PATH=${REPO_PATH%.git}
+TOKEN=""
+case "$userinfo" in
+  *:*) TOKEN=${userinfo#*:} ;;
+  *) TOKEN=$userinfo ;;
+esac
+case "$REPO_PATH" in
+  */*) ;;
+  *) die "could not parse owner/repo from the origin URL" ;;
+esac
+[ -n "$TOKEN" ] || die "no token in the origin URL; cannot read the CI status"
+
+git fetch --quiet origin "$BRANCH" || die "git fetch failed"
+REMOTE_SHA=$(git rev-parse "origin/$BRANCH")
+LOCAL_SHA=$(git rev-parse HEAD)
+DEPLOYED_SHA=$(cat "$DEPLOYED_REV_FILE" 2>/dev/null || true)
+
+log "remote ${REMOTE_SHA:0:7}, checkout ${LOCAL_SHA:0:7}, deployed ${DEPLOYED_SHA:0:7}"
+
+if [ "$REMOTE_SHA" = "$DEPLOYED_SHA" ]; then
+  log "already deployed; nothing to do"
+  exit 0
+fi
+
+# A dirty tree means someone is working here. Do not reset over them; say so and let the next tick
+# try again once it is clean.
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  warn "tracked files are modified; refusing to move the checkout. Commit, stash or discard them."
+  exit 0
+fi
+
+# The checked-out commit is what gets built, so it has to be the one CI approved. Fast-forward only,
+# and then verify it actually moved: `git merge --ff-only` succeeds as a no-op when HEAD is a
+# *descendant* of origin/$BRANCH, so trusting its exit status alone would build a local commit that
+# CI never saw while the log claimed the approved one.
+if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
+  git merge --ff-only --quiet "origin/$BRANCH" ||
+    die "cannot fast-forward to origin/$BRANCH; the checkout has diverged"
+  [ "$(git rev-parse HEAD)" = "$REMOTE_SHA" ] ||
+    die "checkout is at $(git rev-parse --short HEAD) after the merge, not ${REMOTE_SHA:0:7}; it has local commits CI never saw"
+fi
+
+# CI gate. The legacy commit-status API is empty on an Actions repository, so ask for the runs of
+# this exact commit and require a completed success from the named workflow.
+api() {
+  curl -fsS --max-time 20 \
+    -H "authorization: Bearer $TOKEN" \
+    -H 'accept: application/vnd.github+json' \
+    "https://api.github.com/repos/$REPO_PATH/$1"
+}
+
+runs=$(api "actions/runs?head_sha=$REMOTE_SHA&branch=$BRANCH&per_page=50") ||
+  die "could not read the workflow runs for ${REMOTE_SHA:0:7}"
+
+# Four outcomes from one response: green, still running, absent (the push is seconds old), or failed.
+verdict=$(printf '%s' "$runs" | CI_WORKFLOW="$CI_WORKFLOW" python3 -c '
+import json, os, sys
+name = os.environ["CI_WORKFLOW"]
+try:
+    runs = json.load(sys.stdin).get("workflow_runs", [])
+except Exception:
+    print("error"); raise SystemExit
+mine = [r for r in runs if r.get("name") == name]
+if not mine:
+    print("missing")
+elif any(r.get("status") != "completed" for r in mine):
+    print("pending")
+elif all(r.get("conclusion") == "success" for r in mine):
+    print("green")
+else:
+    bad = sorted({str(r.get("conclusion")) for r in mine if r.get("conclusion") != "success"})
+    print("failed:" + ",".join(bad))
+')
+
+case "$verdict" in
+  green)
+    log "CI is green for ${REMOTE_SHA:0:7}"
+    rm -f "$REJECTED_FILE"
+    ;;
+  pending)
+    log "CI still running for ${REMOTE_SHA:0:7}; will retry next tick"
+    exit 0
+    ;;
+  missing)
+    log "no $CI_WORKFLOW run yet for ${REMOTE_SHA:0:7}; will retry next tick"
+    exit 0
+    ;;
+  failed:*)
+    if [ "$(cat "$REJECTED_FILE" 2>/dev/null || true)" = "$REMOTE_SHA" ]; then
+      exit 0
+    fi
+    printf '%s\n' "$REMOTE_SHA" >"$REJECTED_FILE"
+    log "CI is ${verdict#failed:} for ${REMOTE_SHA:0:7}; not deploying"
+    exit 1
+    ;;
+  *) die "could not interpret the CI status ($verdict)" ;;
+esac
+
+if [ "${DRY_RUN:-0}" = "1" ]; then
+  log "DRY_RUN: would deploy ${REMOTE_SHA:0:7}"
+  exit 0
+fi
+
+if "$DEPLOY_SCRIPT" --repo "$ROOT"; then
+  printf '%s\n' "$REMOTE_SHA" >"$DEPLOYED_REV_FILE"
+  rm -f "$FAILURES_FILE"
+  log "deployed ${REMOTE_SHA:0:7}"
+else
+  n=$(( $(cat "$FAILURES_FILE" 2>/dev/null || echo 0) + 1 ))
+  printf '%s\n' "$n" >"$FAILURES_FILE"
+  if [ "$n" -ge "$MAX_FAILURES" ]; then
+    printf 'deploy of %s failed %s times in a row\n' "${REMOTE_SHA:0:7}" "$n" >"$HOLD_FILE"
+    die "deploy failed $n times; holding until $HOLD_FILE is removed"
+  fi
+  die "deploy failed ($n/$MAX_FAILURES); will retry next tick"
+fi

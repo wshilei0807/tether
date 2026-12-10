@@ -65,6 +65,22 @@ jobs:
       - name: End-to-end smoke test
         run: ./scripts/e2e.sh
 
+  deploy-logic:
+    name: deploy script logic
+    runs-on: ubuntu-latest
+    # The deploy and publish scripts decide whether production moves. Their refusal paths — a commit
+    # CI has not approved, an archive that is not the published one — are the ones nobody exercises
+    # by hand, and every one of them was a real bug before it was a test. No Docker or Postgres
+    # needed: these checks are about parsing and refusal, which is where the bugs were.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Deploy and publish script checks
+        run: ./scripts/test-deploy-logic.sh
+
   docker:
     name: container images
     runs-on: ubuntu-latest

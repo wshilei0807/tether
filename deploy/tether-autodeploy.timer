@@ -1,0 +1,17 @@
+[Unit]
+Description=Tether auto-deploy timer
+Documentation=file:/root/hive/docs/DEPLOY.md
+
+[Timer]
+# Five minutes is fast enough that a merged fix is live before anyone asks about it, and slow enough
+# that a push in progress (CI has three jobs) is almost always finished by the next tick. The poll
+# is one `git fetch`, which is a few hundred bytes when nothing changed.
+OnBootSec=3min
+OnUnitActiveSec=5min
+# A missed tick (host suspended, timer disabled) should not stack up a burst of deploys.
+AccuracySec=30s
+RandomizedDelaySec=45s
+Unit=tether-autodeploy.service
+
+[Install]
+WantedBy=timers.target

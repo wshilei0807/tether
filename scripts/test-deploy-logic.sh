@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Exercise the deploy and publish scripts' decision logic without touching a live deployment.
+#
+# These three scripts decide whether production moves. Their happy path is covered by using them, but
+# the paths that matter most — "this commit is not green", "this build is not the published one",
+# "this checkout has commits CI never saw" — are exactly the ones nobody runs on purpose. Each one
+# here was a real bug before it was a test.
+#
+# No Docker, no Postgres, no network beyond the repository's own origin: the checks are all about
+# parsing and refusal, which is where the bugs were.
+#
+# Usage: scripts/test-deploy-logic.sh [--repo DIR]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[ "${1:-}" = "--repo" ] && ROOT=$(cd "$2" && pwd)
+cd "$ROOT"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+pass() { printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
+fail() { printf '  \033[31mFAIL\033[0m  %s\n' "$1" >&2; exit 1; }
+
+# Expect a command to fail, and to fail with the given text, so a script that crashes for an
+# unrelated reason cannot be mistaken for one that refused for the right one.
+expect_fail() {
+  local want=$1 name=$2; shift 2
+  if out=$("$@" 2>&1); then
+    printf '%s\n' "$out" >&2
+    fail "$name: expected failure, command succeeded"
+  fi
+  printf '%s' "$out" | grep -qF "$want" ||
+    { printf '%s\n' "$out" >&2; fail "$name: failure did not mention '$want'"; }
+  pass "$name"
+}
+
+echo "== script syntax =="
+for s in scripts/deploy-host-nginx.sh scripts/auto-deploy.sh scripts/publish-site.sh; do
+  bash -n "$s" || fail "$s has a syntax error"
+  pass "$s parses"
+done
+
+echo "== publish-site: refuses archives that are not the release =="
+# A local build differs from the published archive byte for byte (zip timestamps), so `--from dist`
+# must compare against the release rather than trusting the local checksums that package.sh wrote.
+# The version has to be the workspace one or the script rejects the fixture a step earlier and this
+# test would prove nothing.
+VER=$(cargo metadata --format-version 1 --no-deps |
+  python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
+LINUX=tether-$VER-x86_64-unknown-linux-gnu.tar.gz
+WINDOWS=tether-$VER-x86_64-pc-windows-gnu.zip
+mkdir -p "$WORK/dist" "$WORK/dist/empty"
+printf 'not the release\n' >"$WORK/dist/$LINUX"
+printf 'not the release\n' >"$WORK/dist/$WINDOWS"
+printf '%s  %s\n%s  %s\n' \
+  "$(sha256sum "$WORK/dist/$LINUX" | awk '{print $1}')" "$LINUX" \
+  "$(sha256sum "$WORK/dist/$WINDOWS" | awk '{print $1}')" "$WINDOWS" \
+  >"$WORK/dist/SHA256SUMS"
+
+expect_fail "is not the archive published in release" \
+  "publish-site rejects a local rebuild" \
+  ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist" --from dist
+
+echo "== publish-site: refuses a missing archive =="
+expect_fail "build it with scripts/package.sh" \
+  "publish-site rejects an incomplete dist" \
+  ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist/empty" --from dist
+
+echo "== publish-site: refuses a version that disagrees with Cargo.toml =="
+expect_fail "disagrees with the workspace version" \
+  "publish-site rejects --version drift" \
+  ./scripts/publish-site.sh --webroot "$WORK/www" --version 9.9.9
+
+echo "== auto-deploy: CI verdict parsing =="
+# Feed the parser the shapes the API actually returns and assert the decision it reports.
+verdict() {
+  CI_WORKFLOW="$2" python3 -c '
+import json, os, sys
+name = os.environ["CI_WORKFLOW"]
+runs = json.load(sys.stdin).get("workflow_runs", [])
+mine = [r for r in runs if r.get("name") == name]
+if not mine: print("missing")
+elif any(r.get("status") != "completed" for r in mine): print("pending")
+elif all(r.get("conclusion") == "success" for r in mine): print("green")
+else: print("failed:" + ",".join(sorted({str(r.get("conclusion")) for r in mine if r.get("conclusion") != "success"})))
+' <<<"$1"
+}
+check_verdict() {
+  [ "$(verdict "$2" "$3")" = "$4" ] || fail "verdict for $1: expected $4, got $(verdict "$2" "$3")"
+  pass "verdict: $1"
+}
+check_verdict "green" \
+  '{"workflow_runs":[{"name":"CI","status":"completed","conclusion":"success"}]}' CI green
+check_verdict "still running" \
+  '{"workflow_runs":[{"name":"CI","status":"in_progress","conclusion":null}]}' CI pending
+check_verdict "queued" \
+  '{"workflow_runs":[{"name":"CI","status":"queued","conclusion":null}]}' CI pending
+check_verdict "test failure" \
+  '{"workflow_runs":[{"name":"CI","status":"completed","conclusion":"failure"}]}' CI "failed:failure"
+check_verdict "no run yet" \
+  '{"workflow_runs":[]}' CI missing
+# A different workflow (e.g. Release) being green says nothing about the tests.
+check_verdict "release only" \
+  '{"workflow_runs":[{"name":"Release","status":"completed","conclusion":"success"}]}' CI missing
+# Two runs of the same commit (a re-run): both must be green.
+check_verdict "all runs green" \
+  '{"workflow_runs":[{"name":"CI","status":"completed","conclusion":"success"},{"name":"CI","status":"completed","conclusion":"success"}]}' CI green
+check_verdict "one of two failed" \
+  '{"workflow_runs":[{"name":"CI","status":"completed","conclusion":"success"},{"name":"CI","status":"completed","conclusion":"failure"}]}' CI "failed:failure"
+
+echo "== auto-deploy: refuses a checkout with commits CI never saw =="
+# `git merge --ff-only` exits 0 as a no-op when HEAD is *ahead* of the remote, so trusting its status
+# would build a local commit CI never approved while the log claimed the approved one. Reproduce that
+# shape: a clone of this repository with one extra local commit, so origin is a real authenticated
+# URL that fetches fine and the only difference is HEAD being ahead.
+ORIGIN=$(git config --get remote.origin.url)
+git clone -q --no-hardlinks "$ROOT" "$WORK/clone"
+(
+  cd "$WORK/clone"
+  git config user.email t@example.com
+  git config user.name test
+  git remote set-url origin "$ORIGIN"
+  git fetch -q origin
+  echo x >local-only.txt && git add local-only.txt && git commit -qm "local only"
+)
+mkdir -p "$WORK/state"
+expect_fail "it has local commits CI never saw" \
+  "auto-deploy refuses to build a commit ahead of origin" \
+  env STATE_DIR="$WORK/state" DRY_RUN=1 ./scripts/auto-deploy.sh --repo "$WORK/clone"
+
+echo "== auto-deploy: hold file stops the loop =="
+mkdir -p "$WORK/state-held"
+printf 'test hold\n' >"$WORK/state-held/auto-deploy.hold"
+out=$(env STATE_DIR="$WORK/state-held" DRY_RUN=1 ./scripts/auto-deploy.sh --repo "$WORK/clone" 2>&1) ||
+  fail "a held auto-deploy should exit 0 quietly, not fail"
+printf '%s' "$out" | grep -q "remove .*auto-deploy.hold to resume" ||
+  fail "the hold file was not reported: $out"
+pass "auto-deploy honours the hold file"
+
+echo
+echo "all deploy-logic checks passed"

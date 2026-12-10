@@ -255,12 +255,24 @@ Two things about that shape are easy to get wrong, and both were observed in pra
   (`/var/www/tether/download/` in the reference deployment) with a `/download/` location in front of
   them. The API never sees those requests, so a large download cannot occupy an API worker.
 
-The download page itself is a static `index.html` next to that directory. Keep the version in the
-page's links and the archives' file names in step with `version` in `Cargo.toml`: a tag triggers the
-Release workflow, which names its artefacts `tether-<version>-<target>` from that field, so a page
-that hard-codes an older number will hand out a 404. The three links to check after a release are the
-two archives and `SHA256SUMS`; `sha256sum -c SHA256SUMS` in the download directory is the quickest
-verification that the page and the files agree.
+The download page is generated, not hand-edited. `deploy/www/index.html.tmpl` lives in the repository
+and `scripts/publish-site.sh` fills in the version from `Cargo.toml`, the file sizes from the actual
+archives, and the public origin. It installs the two archives and `SHA256SUMS` beside the page and
+then proves the result: no leftover placeholders, both archives linked, and each archive's digest
+agreeing with `SHA256SUMS`.
+
+```bash
+scripts/publish-site.sh --webroot /var/www/tether           # fetch the latest release and publish
+scripts/publish-site.sh --webroot /var/www/tether --check   # is the live page still correct?
+```
+
+By default the archives come from the GitHub Release, not from a local `dist/`. That distinction is
+not pedantry: a local rebuild has a different zip timestamp and therefore a different digest, so
+publishing it would make the site and the Release hand out two different files under one version.
+`--from dist` exists for testing and refuses archives that are not byte-identical to the release.
+
+A version bump is therefore: edit `version` in `Cargo.toml`, push, tag `v<version>`, let the Release
+workflow attach the archives, then run `scripts/publish-site.sh`.
 
 ### Redeploying the host-nginx shape
 
@@ -277,3 +289,48 @@ cp .env.example .env       # once; set TETHER_JWT_SECRET and POSTGRES_PASSWORD
 ../scripts/deploy-host-nginx.sh
 # SKIP_BUILD=1 ../scripts/deploy-host-nginx.sh   # recreate against the current image only
 ```
+
+The script also undoes itself. If the new build does not become healthy, or a service comes up on an
+image id other than the one just built, it retags each affected service's previous image and
+recreates it, then exits non-zero saying which services were rolled back. Detect-and-walk-away would
+leave the broken build serving traffic, which is worse than not deploying at all. Two further guards
+exist because the failure modes were real: the script refuses to run when the compose file's `image:`
+for a service is not the `IMAGE` it was told to build (otherwise it would recreate one project's
+containers while checking another's health), and it prunes the Docker build cache when free space is
+below `MIN_FREE_MB` (default 2048) rather than failing a build halfway and leaving the disk full.
+
+### Deploying automatically
+
+`scripts/auto-deploy.sh` follows `main` and deploys a commit **only after CI is green for that exact
+commit**. Pushing is not permission to deploy: the script asks the Actions API for the runs of the
+specific commit and refuses anything that is not a completed success from the `CI` workflow, so a red
+test or a build still in progress just waits for the next tick.
+
+```bash
+sudo cp deploy/tether-autodeploy.service deploy/tether-autodeploy.timer /etc/systemd/system/
+sudo mkdir -p /var/lib/tether
+sudo systemctl daemon-reload
+sudo systemctl enable --now tether-autodeploy.timer
+systemctl list-timers tether-autodeploy.timer
+journalctl -u tether-autodeploy.service -n 50
+```
+
+It is a timer on this host rather than a self-hosted Actions runner or an inbound SSH deploy, because
+this box has two cores and under a gigabyte of RAM: a runner would compete with the control plane it
+is deploying, and both alternatives add a credential or an open port for no better result. The poll is
+one `git fetch` per five minutes and reuses the token already in `.git/config`.
+
+State lives in `$STATE_DIR` (default `/var/lib/tether`):
+
+| File | Meaning |
+| --- | --- |
+| `deployed-rev` | The commit currently live. A tick that finds `origin/main` equal to this exits immediately. |
+| `deploy-failures` | Consecutive deploy failures. Reset to zero by a success. |
+| `auto-deploy.hold` | Written after `MAX_FAILURES` (default 3) consecutive failures. While it exists every tick exits quietly. |
+| `ci-rejected` | The commit whose CI already failed, so the rejection is logged once instead of every tick. |
+
+To stop deploying, create the hold file by hand — `sudo touch /var/lib/tether/auto-deploy.hold` — and
+remove it to resume. The script also refuses to move a checkout that has uncommitted tracked changes,
+and refuses to build a commit it could not fast-forward to exactly: `git merge --ff-only` succeeds as
+a no-op when the checkout is *ahead* of the remote, so the script re-reads `HEAD` afterwards and stops
+if it is not the commit CI approved.

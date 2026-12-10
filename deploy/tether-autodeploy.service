@@ -1,0 +1,24 @@
+[Unit]
+Description=Tether auto-deploy (CI-gated redeploy of the single-host control plane)
+Documentation=file:/root/hive/docs/DEPLOY.md
+After=network-online.target docker.service
+Wants=network-online.target
+# A deploy rebuilds the image the control plane runs from; there is no point starting it before
+# the daemon that will run the result is up.
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/hive
+Environment=BRANCH=main
+Environment=STATE_DIR=/var/lib/tether
+ExecStart=/root/hive/scripts/auto-deploy.sh
+# The build can take several minutes on a two-core host; the default 90s would kill it mid-build.
+TimeoutStartSec=45min
+# A oneshot deploy has no business lingering: kill the process group if it is asked to stop.
+KillMode=control-group
+
+# It runs docker and writes /var/lib/tether; nothing here needs the full host.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

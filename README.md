@@ -120,6 +120,8 @@ cargo test --workspace
 ./scripts/e2e.sh          # needs Postgres; see below
 ./scripts/tether-doctor.sh  # read-only install self-check (PowerShell twin: tether-doctor.ps1)
 ./scripts/deploy-host-nginx.sh  # rebuild + redeploy the single-host deployment; see docs/DEPLOY.md
+./scripts/auto-deploy.sh        # CI-gated deploy of main; see docs/DEPLOY.md
+./scripts/publish-site.sh --webroot /var/www/tether --check  # is the download page still right?
 ```
 
 `scripts/e2e.sh` is the real check: it starts two control plane replicas, a sharing node and a
