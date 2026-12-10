@@ -33,6 +33,7 @@ use anyhow::Context;
 use axum::http::{header, HeaderValue, Method};
 use axum::routing::get;
 use axum::Router;
+use clap::Parser;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
@@ -40,8 +41,24 @@ use tracing_subscriber::EnvFilter;
 use crate::config::Config;
 use crate::state::AppState;
 
+// Arguments the control plane understands. Everything else is configuration, and configuration is
+// the environment.
+//
+// `--version` and `--help` are handled by clap before `Config::from_env` runs, which matters:
+// without this the binary answers *any* invocation — including `--version` — with
+// "TETHER_DATABASE_URL is required", so an operator cannot even ask an image what version it is.
+#[derive(Parser, Debug)]
+#[command(
+    name = "tether-server",
+    version,
+    about = "Tether control plane: accounts, billing, node registry and relay"
+)]
+struct Cli {}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let _cli = Cli::parse();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()

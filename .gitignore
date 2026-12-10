@@ -1,5 +1,6 @@
 /target
 **/*.rs.bk
+/dist
 .env
 deploy/certs/
 *.pem
