@@ -17,15 +17,22 @@ env:
 jobs:
   package:
     name: package ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    # ubuntu-22.04, not ubuntu-latest: the runner's glibc is the floor for the produced binary.
+    # A build on ubuntu-24.04 requires GLIBC_2.38/2.39 and will not start on an older host, which
+    # is most of the fleet. 22.04 targets the oldest glibc still worth supporting.
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
             os: linux
+            runner: ubuntu-22.04
+            glibc_max: "2.35"
           - target: x86_64-pc-windows-gnu
             os: windows
+            runner: ubuntu-22.04
+            glibc_max: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -71,6 +78,15 @@ jobs:
               for prog in tether tetherd tether-server; do
                 "$bin/$prog" --version
               done
+              # The runner's glibc is the floor for this binary; assert it, so a future runner
+              # upgrade that raises the floor fails here instead of failing on a user's host.
+              max=$(objdump -T "$bin/tether" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' |
+                    sort -Vu | tail -1)
+              echo "highest glibc requirement: $max (allowed ${{ matrix.glibc_max }})"
+              if [ "$(printf '%s\n%s\n' "$max" "${{ matrix.glibc_max }}" | sort -V | tail -1)" != "${{ matrix.glibc_max }}" ]; then
+                echo "::error::binary needs glibc $max, newer than the ${{ matrix.glibc_max }} floor"
+                exit 1
+              fi
               ;;
           esac
 
