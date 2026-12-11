@@ -257,9 +257,9 @@ Two things about that shape are easy to get wrong, and both were observed in pra
 
 The download page is generated, not hand-edited. `deploy/www/index.html.tmpl` lives in the repository
 and `scripts/publish-site.sh` fills in the version from `Cargo.toml`, the file sizes from the actual
-archives, and the public origin. It installs the two archives and `SHA256SUMS` beside the page and
-then proves the result: no leftover placeholders, both archives linked, and each archive's digest
-agreeing with `SHA256SUMS`.
+by the public origin. It installs the two archives and `SHA256SUMS` beside the page, removes the
+previous version's archives, and then proves the result: no leftover placeholders, both archives
+linked, and each archive's digest agreeing with `SHA256SUMS`.
 
 ```bash
 scripts/publish-site.sh --webroot /var/www/tether           # fetch the latest release and publish
@@ -328,9 +328,32 @@ State lives in `$STATE_DIR` (default `/var/lib/tether`):
 | `deploy-failures` | Consecutive deploy failures. Reset to zero by a success. |
 | `auto-deploy.hold` | Written after `MAX_FAILURES` (default 3) consecutive failures. While it exists every tick exits quietly. |
 | `ci-rejected` | The commit whose CI already failed, so the rejection is logged once instead of every tick. |
+| `page-stale-reported` | The version whose download page is known to be behind, so that warning is logged once per version instead of every tick. |
 
 To stop deploying, create the hold file by hand — `sudo touch /var/lib/tether/auto-deploy.hold` — and
 remove it to resume. The script also refuses to move a checkout that has uncommitted tracked changes,
 and refuses to build a commit it could not fast-forward to exactly: `git merge --ff-only` succeeds as
 a no-op when the checkout is *ahead* of the remote, so the script re-reads `HEAD` afterwards and stops
 if it is not the commit CI approved.
+
+### The page check, and why it is not part of the deploy
+
+With `SITE_WEBROOT` set (the shipped unit sets it to `/var/www/tether`), every tick also runs
+`publish-site.sh --check` and warns when the published page and archives do not match the workspace
+version. This is a warning, not a failure, and it does not gate the deploy: the control plane being up
+is what the timer is for, and a stale download page does not justify rolling back a good build.
+
+It exists because that is precisely how an old build stayed downloadable. Bumping `Cargo.toml` without
+pushing the matching tag — or tagging before a fix landed — leaves the site linking an older release
+while the API serves the newer one. Nothing else notices: CI tests the source, the deploy checks the
+container image, and the archives are static files served by nginx. The warning names the version, the
+tag to push, and the command to publish, once per version, so it does not become five-minute noise.
+
+```bash
+journalctl -u tether-autodeploy.service -n 20 | grep -i 'download page'
+```
+
+Publishing also **removes the superseded archives** from the web root. The page only links the current
+version, but those files stay downloadable by anyone who kept the URL, and they are exactly the builds
+a fix was published to replace. Only `tether-<version>-<target>` files are matched, so unrelated
+content in the same directory is left alone.

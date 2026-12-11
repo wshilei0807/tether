@@ -12,6 +12,14 @@ Type=oneshot
 WorkingDirectory=/root/hive
 Environment=BRANCH=main
 Environment=STATE_DIR=/var/lib/tether
+# The web root of the download page. With this set, each tick also verifies that the page and the
+# archives it serves match the workspace version, and warns once when they have fallen behind —
+# the failure that let an older, unfixed build stay downloadable after the fix shipped.
+Environment=SITE_WEBROOT=/var/www/tether
+# A system service does not get ~/.cargo/bin, but the page check reads the version with
+# `cargo metadata` and the deploy reads the repository with `git`. Without this the check cannot
+# run and degrades to a warning, which would be indistinguishable from the failure it looks for.
+Environment=PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/root/hive/scripts/auto-deploy.sh
 # The build can take several minutes on a two-core host; the default 90s would kill it mid-build.
 TimeoutStartSec=45min

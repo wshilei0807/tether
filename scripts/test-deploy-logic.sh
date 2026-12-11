@@ -96,6 +96,29 @@ expect_fail "disagrees with the workspace version" \
   "publish-site rejects --version drift" \
   ./scripts/publish-site.sh --webroot "$WORK/www" --version 9.9.9
 
+echo "== publish-site: superseded archives are not left downloadable =="
+# The page only links the current version, but anything left in the web root stays downloadable by
+# anyone who kept the URL — and those are the builds a fix was published to replace. Publishing must
+# remove the previous version's archives while leaving unrelated files alone.
+STALE_WWW=$WORK/www-stale
+mkdir -p "$STALE_WWW/download"
+printf 'old linux\n' >"$STALE_WWW/download/tether-0.0.1-x86_64-unknown-linux-gnu.tar.gz"
+printf 'old windows\n' >"$STALE_WWW/download/tether-0.0.1-x86_64-pc-windows-gnu.zip"
+printf 'not ours\n' >"$STALE_WWW/download/notes.txt"
+printf 'not ours either\n' >"$STALE_WWW/download/ubuntu-22.04.iso"
+env REFERENCE_DIR="$WORK/release" \
+  ./scripts/publish-site.sh --webroot "$STALE_WWW" --dist "$WORK/dist" --from dist >/dev/null ||
+  fail "publish-site failed while publishing over older archives"
+[ ! -e "$STALE_WWW/download/tether-0.0.1-x86_64-unknown-linux-gnu.tar.gz" ] ||
+  fail "the superseded Linux archive is still downloadable"
+[ ! -e "$STALE_WWW/download/tether-0.0.1-x86_64-pc-windows-gnu.zip" ] ||
+  fail "the superseded Windows archive is still downloadable"
+[ -f "$STALE_WWW/download/notes.txt" ] || fail "an unrelated file was deleted with the archives"
+[ -f "$STALE_WWW/download/ubuntu-22.04.iso" ] || fail "an unrelated file was deleted with the archives"
+[ -f "$STALE_WWW/download/$LINUX" ] && [ -f "$STALE_WWW/download/$WINDOWS" ] ||
+  fail "the current archives are missing after publishing"
+pass "publish-site removes superseded archives and keeps other files"
+
 echo "== auto-deploy: CI verdict parsing =="
 # Feed the parser the shapes the API actually returns and assert the decision it reports.
 verdict() {
@@ -145,7 +168,11 @@ git clone -q "$WORK/origin.git" "$WORK/seed"
   git config user.email t@example.com
   git config user.name test
   git checkout -q -b "$BRANCH"
-  echo one >a.txt && git add a.txt && git commit -qm one
+  # A minimal but real crate: the page check reads the workspace version with `cargo metadata`, so a
+  # fixture of bare text files would fail there for a reason that has nothing to do with the check.
+  printf '[package]\nname = "fixture"\nversion = "0.0.1"\nedition = "2021"\n' >Cargo.toml
+  mkdir -p src && printf '\n' >src/lib.rs
+  echo one >a.txt && git add -A && git commit -qm one
   git push -q origin "$BRANCH"
 )
 git clone -q "$WORK/origin.git" "$WORK/clone"
@@ -172,6 +199,32 @@ mkdir -p "$WORK/state-clean"
 expect_fail "is not an authenticated https://<token>@github.com/owner/repo URL" \
   "auto-deploy names an unreadable origin URL instead of blaming the token" \
   env STATE_DIR="$WORK/state-clean" DRY_RUN=1 ./scripts/auto-deploy.sh --repo "$WORK/clone-clean"
+
+echo "== auto-deploy: reports a download page that fell behind, once =="
+# The page/archives check has to be non-fatal: the control plane being up is not undone by a stale
+# download page, and failing the deploy over it would roll back a good build. It must also not repeat
+# every tick, or the log becomes noise nobody reads. `already deployed` is the shortest path to it.
+mkdir -p "$WORK/state-page"
+REMOTE_SHA=$(git -C "$WORK/clone-clean" rev-parse "origin/$BRANCH")
+printf '%s\n' "$REMOTE_SHA" >"$WORK/state-page/deployed-rev"
+cat >"$WORK/page-stale.sh" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$WORK/page-stale.sh"
+out=$(env STATE_DIR="$WORK/state-page" SITE_WEBROOT="$WORK/www" PAGE_SCRIPT="$WORK/page-stale.sh" \
+  ./scripts/auto-deploy.sh --repo "$WORK/clone-clean" 2>&1) ||
+  fail "a stale page must not fail the run; it exits 0 and warns"
+printf '%s' "$out" | grep -q "download page is not" ||
+  fail "the stale page was not reported: $out"
+printf '%s' "$out" | grep -q -- "--webroot $WORK/www" ||
+  fail "the warning did not say how to fix it: $out"
+pass "auto-deploy warns about a stale download page"
+out2=$(env STATE_DIR="$WORK/state-page" SITE_WEBROOT="$WORK/www" PAGE_SCRIPT="$WORK/page-stale.sh" \
+  ./scripts/auto-deploy.sh --repo "$WORK/clone-clean" 2>&1)
+printf '%s' "$out2" | grep -q "download page is not" &&
+  fail "the stale page was reported a second time for the same version: $out2"
+pass "auto-deploy reports the same stale page only once"
 
 echo "== auto-deploy: hold file stops the loop =="
 mkdir -p "$WORK/state-held"

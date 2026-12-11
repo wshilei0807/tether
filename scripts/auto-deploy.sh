@@ -28,6 +28,10 @@
 #   CI_WORKFLOW   workflow name that must be green (default: CI)
 #   STATE_DIR     deployed revision, failure count and hold file (default: /var/lib/tether)
 #   DEPLOY_SCRIPT script that does the work (default: <repo>/scripts/deploy-host-nginx.sh)
+#   SITE_WEBROOT  web root of the download page (default: empty = skip the page check). When set, a
+#                 successful deploy verifies that the published page and archives match the workspace
+#                 version, and warns once per version when they do not.
+#   PAGE_SCRIPT   script that checks the page (default: <repo>/scripts/publish-site.sh)
 #   MAX_FAILURES  consecutive deploy failures before holding (default: 3)
 #   DRY_RUN       set to 1 to report the decision without deploying
 set -euo pipefail
@@ -38,6 +42,8 @@ BRANCH=${BRANCH:-main}
 CI_WORKFLOW=${CI_WORKFLOW:-CI}
 STATE_DIR=${STATE_DIR:-/var/lib/tether}
 DEPLOY_SCRIPT=${DEPLOY_SCRIPT:-$ROOT/scripts/deploy-host-nginx.sh}
+SITE_WEBROOT=${SITE_WEBROOT:-}
+PAGE_SCRIPT=${PAGE_SCRIPT:-$ROOT/scripts/publish-site.sh}
 MAX_FAILURES=${MAX_FAILURES:-3}
 
 DEPLOYED_REV_FILE=$STATE_DIR/deployed-rev
@@ -46,6 +52,9 @@ HOLD_FILE=$STATE_DIR/auto-deploy.hold
 # The commit whose CI already failed. Remembered so the tick logs the rejection once instead of
 # every five minutes until somebody pushes a fix.
 REJECTED_FILE=$STATE_DIR/ci-rejected
+# The version whose stale page has already been reported, so the warning appears once instead of
+# every five minutes until the operator publishes.
+PAGE_WARNED_FILE=$STATE_DIR/page-stale-reported
 LOG_TAG=tether-autodeploy
 
 log() { printf '%s: %s\n' "$LOG_TAG" "$*"; }
@@ -106,8 +115,48 @@ DEPLOYED_SHA=$(cat "$DEPLOYED_REV_FILE" 2>/dev/null || true)
 
 log "remote ${REMOTE_SHA:0:7}, checkout ${LOCAL_SHA:0:7}, deployed ${DEPLOYED_SHA:0:7}"
 
+# The download page is what a new user actually installs. It is published by hand, from a release
+# that only exists after a tag is pushed — so the two ways it goes stale are "version bumped, tag
+# forgotten" and "release built before a fix". Both leave the site handing out old binaries while
+# the control plane runs the new build, which no other check here would notice. Report it once per
+# version: repeating it every tick would be noise, and it is not a deploy failure (the line is up).
+check_download_page() {
+  [ -n "$SITE_WEBROOT" ] || return 0
+  [ -x "$PAGE_SCRIPT" ] || { warn "no page check script at $PAGE_SCRIPT"; return 0; }
+
+  local version
+  # `cargo` lives in ~/.cargo/bin, which is not on the default PATH of a system service. Without this
+  # the check degrades to a warning every tick and never actually compares anything, which is the
+  # silent-no-op failure the check exists to catch. Resolve it explicitly instead of trusting PATH.
+  local cargo_bin
+  cargo_bin=$(command -v cargo 2>/dev/null || true)
+  [ -n "$cargo_bin" ] || cargo_bin=$HOME/.cargo/bin/cargo
+  [ -x "$cargo_bin" ] || { warn "no cargo at $cargo_bin; cannot read the workspace version for the page check"; return 0; }
+  version=$("$cargo_bin" metadata --format-version 1 --no-deps 2>/dev/null |
+    python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])' 2>/dev/null) ||
+    { warn "could not read the workspace version for the page check"; return 0; }
+  [ -n "$version" ] ||
+    { warn "could not read the workspace version for the page check"; return 0; }
+
+  [ "$(cat "$PAGE_WARNED_FILE" 2>/dev/null || true)" = "$version" ] && return 0
+
+  if "$PAGE_SCRIPT" --webroot "$SITE_WEBROOT" --check >/dev/null 2>&1; then
+    rm -f "$PAGE_WARNED_FILE"
+    log "download page matches $version"
+    return 0
+  fi
+
+  printf '%s\n' "$version" >"$PAGE_WARNED_FILE"
+  warn "download page is not $version: push tag v$version, wait for the Release, then run"
+  warn "  $PAGE_SCRIPT --webroot $SITE_WEBROOT"
+  warn "until then the site hands out an older build. Re-check with:"
+  warn "  $PAGE_SCRIPT --webroot $SITE_WEBROOT --check"
+  return 0
+}
+
 if [ "$REMOTE_SHA" = "$DEPLOYED_SHA" ]; then
   log "already deployed; nothing to do"
+  check_download_page
   exit 0
 fi
 
@@ -203,6 +252,7 @@ if "$DEPLOY_SCRIPT" --repo "$ROOT"; then
   printf '%s\n' "$REMOTE_SHA" >"$DEPLOYED_REV_FILE"
   rm -f "$FAILURES_FILE"
   log "deployed ${REMOTE_SHA:0:7}"
+  check_download_page
 else
   n=$(( $(cat "$FAILURES_FILE" 2>/dev/null || echo 0) + 1 ))
   printf '%s\n' "$n" >"$FAILURES_FILE"

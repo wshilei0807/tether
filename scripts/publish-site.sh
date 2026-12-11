@@ -234,6 +234,22 @@ if [ "$INSTALL_ARCHIVES" = "1" ]; then
   log "installing archives into $WEBROOT/download"
   mkdir -p "$WEBROOT/download"
   install -m 0644 "$LINUX_FILE" "$WINDOWS_FILE" "$SUMS_FILE" "$WEBROOT/download/"
+
+  # Superseded archives are removed, not left next to the current one. The page only links this
+  # version, but the directory is public: an old file stays downloadable by anyone who kept the URL,
+  # and those are exactly the builds a bug fix was published to replace. Matching is anchored on the
+  # archive names this script writes, so nothing else in the web root can be caught by it.
+  for stale in "$WEBROOT/download/tether-"*"-$LINUX_TARGET.tar.gz" \
+               "$WEBROOT/download/tether-"*"-$WINDOWS_TARGET.zip"; do
+    [ -e "$stale" ] || continue
+    base=$(basename "$stale")
+    case "$base" in
+      "$LINUX_NAME"|"$WINDOWS_NAME") continue ;;
+      "tether-$VERSION"-*) continue ;;
+    esac
+    rm -f "$stale"
+    log "removed superseded archive $base"
+  done
 fi
 
 # Publish atomically: a browser hitting the page mid-write should see the old page or the new one,
