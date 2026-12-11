@@ -329,12 +329,18 @@ State lives in `$STATE_DIR` (default `/var/lib/tether`):
 | `auto-deploy.hold` | Written after `MAX_FAILURES` (default 3) consecutive failures. While it exists every tick exits quietly. |
 | `ci-rejected` | The commit whose CI already failed, so the rejection is logged once instead of every tick. |
 | `page-stale-reported` | The version whose download page is known to be behind, so that warning is logged once per version instead of every tick. |
+| `dirty-reported` | The commit whose checkout was found modified, so that warning is logged once per commit instead of every tick. |
 
 To stop deploying, create the hold file by hand — `sudo touch /var/lib/tether/auto-deploy.hold` — and
 remove it to resume. The script also refuses to move a checkout that has uncommitted tracked changes,
 and refuses to build a commit it could not fast-forward to exactly: `git merge --ff-only` succeeds as
 a no-op when the checkout is *ahead* of the remote, so the script re-reads `HEAD` afterwards and stops
 if it is not the commit CI approved.
+
+The dirty-tree check runs **before** the "already deployed" shortcut, deliberately. A checkout that no
+longer matches its commit is not harmless just because the deployed revision is current — it is the
+checkout the next deploy will build from, and a stale copy restored over it looks exactly like this.
+Checked after the shortcut, the corruption stays invisible until something is finally due to deploy.
 
 ### The page check, and why it is not part of the deploy
 

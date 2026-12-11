@@ -154,16 +154,34 @@ check_download_page() {
   return 0
 }
 
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  # Checked before the "already deployed" shortcut, not after it. A tree that does not match its
+  # commit is not harmless just because the deployed revision is current: it means the checkout the
+  # next deploy will build from has been overwritten (a stale copy restored over it, an editor
+  # reverted a rename, a half-finished merge), and reporting it only on the tick that actually has
+  # something to deploy would hide exactly that. Warned once per HEAD so a genuinely in-progress
+  # edit does not become five-minute noise.
+  DIRTY_MARKER=$STATE_DIR/dirty-reported
+  if [ "$(cat "$DIRTY_MARKER" 2>/dev/null || true)" != "$LOCAL_SHA" ]; then
+    printf '%s\n' "$LOCAL_SHA" >"$DIRTY_MARKER"
+    warn "tracked files are modified in $ROOT ($(git status --porcelain --untracked-files=no | wc -l) files)."
+    warn "the checkout no longer matches ${LOCAL_SHA:0:7}; nothing will deploy until it is clean:"
+    git status --porcelain --untracked-files=no | head -10 | sed 's/^/  /' >&2
+    warn "  git -C $ROOT restore -- .   # discard local edits, or commit/stash them"
+  fi
+  if [ "$REMOTE_SHA" = "$DEPLOYED_SHA" ]; then
+    log "already deployed; nothing to do (checkout is dirty, see above)"
+    check_download_page
+    exit 0
+  fi
+  warn "refusing to move the checkout while it is dirty"
+  exit 0
+fi
+rm -f "$STATE_DIR/dirty-reported"
+
 if [ "$REMOTE_SHA" = "$DEPLOYED_SHA" ]; then
   log "already deployed; nothing to do"
   check_download_page
-  exit 0
-fi
-
-# A dirty tree means someone is working here. Do not reset over them; say so and let the next tick
-# try again once it is clean.
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  warn "tracked files are modified; refusing to move the checkout. Commit, stash or discard them."
   exit 0
 fi
 

@@ -226,6 +226,31 @@ printf '%s' "$out2" | grep -q "download page is not" &&
   fail "the stale page was reported a second time for the same version: $out2"
 pass "auto-deploy reports the same stale page only once"
 
+echo "== auto-deploy: reports a checkout that no longer matches its commit =="
+# A clobbered checkout (a stale copy restored over it) is invisible to the "already deployed"
+# shortcut, which is where the working tree actually sat for half an hour before anyone noticed.
+# The report must therefore happen on every tick, not only when there is something to deploy.
+mkdir -p "$WORK/state-dirty"
+REMOTE_SHA=$(git -C "$WORK/clone-clean" rev-parse "origin/$BRANCH")
+printf '%s\n' "$REMOTE_SHA" >"$WORK/state-dirty/deployed-rev"
+echo tampered >>"$WORK/clone-clean/a.txt"
+out=$(env STATE_DIR="$WORK/state-dirty" ./scripts/auto-deploy.sh --repo "$WORK/clone-clean" 2>&1) ||
+  fail "a dirty checkout must not fail the tick; it exits 0 and warns"
+printf '%s' "$out" | grep -q "no longer matches" ||
+  fail "the dirty checkout was not reported when nothing was due to deploy: $out"
+printf '%s' "$out" | grep -q "git -C .* restore" ||
+  fail "the warning did not say how to fix it: $out"
+pass "auto-deploy reports a dirty checkout even when the deployed revision is current"
+out2=$(env STATE_DIR="$WORK/state-dirty" ./scripts/auto-deploy.sh --repo "$WORK/clone-clean" 2>&1)
+printf '%s' "$out2" | grep -q "no longer matches" &&
+  fail "the same dirty checkout was reported twice: $out2"
+pass "auto-deploy reports the same dirty checkout only once"
+git -C "$WORK/clone-clean" checkout -q -- a.txt
+out3=$(env STATE_DIR="$WORK/state-dirty" ./scripts/auto-deploy.sh --repo "$WORK/clone-clean" 2>&1)
+printf '%s' "$out3" | grep -q "no longer matches" &&
+  fail "a clean checkout was still reported as dirty: $out3"
+pass "auto-deploy goes quiet again once the checkout is clean"
+
 echo "== auto-deploy: hold file stops the loop =="
 mkdir -p "$WORK/state-held"
 printf 'test hold\n' >"$WORK/state-held/auto-deploy.hold"
