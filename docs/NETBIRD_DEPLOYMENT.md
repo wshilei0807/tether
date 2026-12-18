@@ -202,7 +202,16 @@ Windows/macOS -> Linux gateway -> NetBird Exit Node
 
 Do not describe Phase 1 as strict fail-closed behavior.
 
-## Verification matrix
+Before deployment, run the read-only prerequisite checker on each Ubuntu host:
+
+```bash
+scripts/netbird-doctor.sh --role control-plane
+scripts/netbird-doctor.sh --role control-plane --domain nb.example.com
+scripts/netbird-doctor.sh --role exit-node
+```
+
+It does not install packages or change forwarding/firewall state. Warnings require operator review;
+failures should be fixed before proceeding.
 
 Before production rollout, record evidence for each item:
 

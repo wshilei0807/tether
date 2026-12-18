@@ -152,7 +152,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 cargo test --workspace
 ./scripts/e2e.sh          # needs Postgres; see below
-./scripts/tether-doctor.sh  # read-only install self-check (PowerShell twin: tether-doctor.ps1)
+./scripts/netbird-doctor.sh --role control-plane  # read-only Ubuntu Docker prerequisite check
+./scripts/netbird-doctor.sh --role exit-node       # read-only forwarding/NAT prerequisite check
 ./scripts/deploy-host-nginx.sh  # rebuild + redeploy the single-host deployment; see docs/DEPLOY.md
 ./scripts/auto-deploy.sh        # CI-gated deploy of main; see docs/DEPLOY.md
 ./scripts/publish-site.sh --webroot /var/www/tether --check  # is the download page still right?
