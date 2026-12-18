@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "tether-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "tether-node"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "tether-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytes",
  "hex",
@@ -2441,7 +2441,7 @@ dependencies = [
 
 [[package]]
 name = "tether-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "argon2",
