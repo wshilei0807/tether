@@ -8,7 +8,7 @@ credential you do not own, and seals the traffic end to end.
   Stateless; scales horizontally behind any load balancer. Deploys with Docker Compose.
 * **Sharing agent** (`tetherd`) — install on the machine that owns the Claude/GPT credential. Turns it
   into a node that peers can consume.
-* **Client** (`tether`) — install on the consuming machine. Always on: a supervisor (`tetherd`) keeps a
+* **Client** (`tether`) — install on the consuming machine. Always on: a supervisor (`tether daemon run`) keeps a
   local Anthropic/OpenAI-compatible gateway running, so existing tools work by pointing at
   `http://127.0.0.1:8787`.
 
@@ -49,7 +49,7 @@ choice rather than a default that happened:
 * **Autostart on first start.** `tether` (or `tether daemon start`) installs the per-user autostart
   entry — a systemd *user* unit, a LaunchAgent, or an `HKCU\...\Run` value — so the client comes
   back after a reboot. It needs no root. `tether daemon install`/`uninstall` manage it explicitly.
-* **A supervised gateway.** `tetherd` owns the gateway process and restarts it with a growing backoff
+* **A supervised gateway.** `tether daemon run` owns the gateway process and restarts it with a growing backoff
   if it dies, so a crash or an OOM kill does not quietly end the line.
 * **Quitting is confirmed, and it sticks.** `tether daemon stop` and Ctrl-C on the supervisor print the
   disclaimer and require the word `quit`. A confirmed quit also *disables* autostart and asks the

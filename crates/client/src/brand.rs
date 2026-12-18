@@ -16,8 +16,9 @@ pub const PRODUCT: &str = "Tether";
 /// Primary CLI binary.
 pub const BIN: &str = "tether";
 
-/// Name of the always-on supervisor, shown in `ps` and in service managers.
-pub const DAEMON: &str = "tetherd";
+/// Human-readable name of the always-on supervisor. The supervisor runs as the `tether` binary;
+/// `tetherd` is reserved for the separate sharing-agent binary.
+pub const DAEMON: &str = "tether supervisor";
 
 /// One-line description used by `--help`, the tray and the doctor script.
 pub const TAGLINE: &str = "Private Claude / GPT line, always on";

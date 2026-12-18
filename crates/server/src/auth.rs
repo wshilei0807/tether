@@ -74,6 +74,25 @@ pub fn decode_token(state: &AppState, token: &str) -> ApiResult<Claims> {
     Ok(data.claims)
 }
 
+/// Decode an access token while allowing a small expiration grace period. Refresh is only
+/// accepted for tokens that expired recently; an old token cannot be used to mint a new session.
+pub fn decode_refreshable_token(state: &AppState, token: &str) -> ApiResult<Claims> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_required_spec_claims(&["exp", "sub"]);
+    validation.leeway = 300;
+    let claims = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(state.cfg.jwt_secret.as_bytes()),
+        &validation,
+    )
+    .map_err(|e| ApiError::unauthorized(format!("invalid or expired refresh token: {e}")))?
+    .claims;
+    if claims.typ != "access" {
+        return Err(ApiError::unauthorized("token cannot be renewed"));
+    }
+    Ok(claims)
+}
+
 /// SHA-256 of an API key. API keys are high entropy random strings, so a plain hash is enough and
 /// keeps verification cheap on the hot path.
 pub fn hash_api_key(key: &str) -> Vec<u8> {

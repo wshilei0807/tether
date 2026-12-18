@@ -16,6 +16,9 @@ pub struct State {
     /// Bearer token (JWT) or API key.
     #[serde(default)]
     pub token: String,
+    /// Unix timestamp returned with the JWT. Used to renew before the access token expires.
+    #[serde(default)]
+    pub token_expires_at: i64,
     /// Account id, for display.
     #[serde(default)]
     pub account: String,

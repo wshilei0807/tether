@@ -2,7 +2,7 @@
 //!
 //! Three jobs:
 //!
-//! 1. **Always-on.** `tetherd` supervises a gateway child and restarts it if it dies, so the private
+//! 1. **Always-on.** `tether daemon run` supervises a gateway child and restarts it if it dies, so the private
 //!    line survives a crash, an OOM kill or a reboot. Leaving the line requires an explicit,
 //!    re-confirmed quit; see [`daemon`].
 //! 2. **Gateway.** A local HTTP server that speaks the Anthropic Messages API and the OpenAI Chat

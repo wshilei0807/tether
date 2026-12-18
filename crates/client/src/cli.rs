@@ -177,6 +177,7 @@ enum GuardAction {
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
     let mut state = State::load()?;
+    renew_if_needed(&mut state).await?;
     if let Some(port) = cli.port {
         if port != state.port {
             // Persist the override. Without this, `tether --port 9000` would start a supervisor whose
@@ -394,6 +395,34 @@ fn http() -> Result<reqwest::Client> {
         .build()?)
 }
 
+async fn renew_if_needed(state: &mut State) -> Result<()> {
+    if state.server.is_empty()
+        || state.token.is_empty()
+        || state.token_expires_at == 0
+        || state.token_expires_at - chrono::Utc::now().timestamp() > 900
+    {
+        return Ok(());
+    }
+    let endpoint = format!("{}/api/v1/auth/renew", state.base_url());
+    let resp = http()?
+        .post(endpoint)
+        .bearer_auth(&state.token)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        // Keep the existing token: it may still be valid, and the normal request will report a
+        // precise authentication error if renewal was rejected.
+        return Ok(());
+    }
+    let body: Value = resp.json().await?;
+    if let Some(token) = body.get("token").and_then(|v| v.as_str()) {
+        state.token = token.to_string();
+        state.token_expires_at = body.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
+        state.save()?;
+    }
+    Ok(())
+}
+
 async fn login(
     state: &mut State,
     server: Option<String>,
@@ -446,6 +475,7 @@ async fn login(
         .and_then(|t| t.as_str())
         .context("server did not return a token")?
         .to_string();
+    state.token_expires_at = body.get("expires_at").and_then(|v| v.as_i64()).unwrap_or(0);
     if let Some(account) = body.get("account") {
         state.account = account
             .get("id")

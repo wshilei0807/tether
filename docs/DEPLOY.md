@@ -162,7 +162,7 @@ possible; otherwise the reverse punch or the relay is used.
 
 ## 4. Consume a shared model
 
-The client product is **Tether** (`tether`), and it is always on: `tetherd` supervises the gateway, restarts
+The client product is **Tether** (`tether`), and it is always on: `tether daemon run` supervises the gateway, restarts
 it after a crash, and reinstalls the egress guard. You do not start it per session.
 
 ```bash

@@ -1,4 +1,4 @@
-//! The always-on client: a supervisor process (`tetherd`) that runs the gateway, restarts it when it
+//! The always-on client: a supervisor process (`tether daemon run`) that runs the gateway, restarts it when it
 //! dies, and keeps the egress guard armed.
 //!
 //! ## Why a separate process

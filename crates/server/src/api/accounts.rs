@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::{
-    generate_api_key, hash_api_key, hash_password, issue_token, verify_password, AuthAccount,
-    Bearer,
+    decode_refreshable_token, generate_api_key, hash_api_key, hash_password, issue_token,
+    verify_password, AuthAccount, Bearer,
 };
 use crate::client_ip;
 use crate::error::{ApiError, ApiResult};
@@ -47,6 +47,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/auth/register", post(register))
         .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/renew", post(renew))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/keys", get(list_keys).post(create_key))
         .route("/api/v1/auth/keys/{id}", axum::routing::delete(revoke_key))
@@ -153,6 +154,33 @@ pub async fn register(
     }))
 }
 
+pub async fn renew(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<AuthResp>> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| ApiError::unauthorized("provide Authorization: Bearer <token>"))?;
+    let claims = decode_refreshable_token(&state, token)?;
+    let id = Uuid::parse_str(&claims.sub)
+        .map_err(|_| ApiError::unauthorized("malformed token subject"))?;
+    let row: Option<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT email, display_name, role, balance_micro, credit_limit_micro
+         FROM accounts WHERE id = $1 AND status = 'active'",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (email, display, role, balance, limit) =
+        row.ok_or_else(|| ApiError::unauthorized("account is no longer active"))?;
+    let (token, expires_at) = issue_token(&state, id, &role)?;
+    Ok(Json(AuthResp {
+        token,
+        expires_at,
+        account: account_json(id, &email, &display, &role, balance, limit),
+    }))
+}
 #[derive(Deserialize)]
 pub struct LoginReq {
     pub email: String,
