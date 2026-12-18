@@ -119,9 +119,27 @@
   </div>
 
   <p class="meta">Windows/macOS packages contain the consumer client only. The Ubuntu package contains
-    the Docker control-plane and sharing-agent components. <a href="/download/SHA256SUMS">SHA256SUMS</a>
-    is published next to them. <span class="ok">Verify before you run:</span></p>
-  <pre>sha256sum -c SHA256SUMS</pre>
+    the legacy server/node components. macOS users should choose Intel for Intel Macs and Apple Silicon
+    for M1/M2/M3/M4 Macs. <a href="/download/SHA256SUMS">SHA256SUMS</a> is published next to them.
+    <span class="ok">Verify before you run:</span></p>
+  <pre>curl -LO {{BASE_URL}}/download/SHA256SUMS
+sha256sum -c SHA256SUMS</pre>
+
+  <h2>macOS installation</h2>
+  <div class="card">
+    <ol>
+      <li>Download the archive for your Mac architecture and extract it with Finder or
+        <code>tar -xzf</code>.</li>
+      <li>Copy <code>bin/tether</code> to a directory on your PATH, for example
+        <code>~/.local/bin</code>.</li>
+      <li>In Terminal, run <code>chmod +x ~/.local/bin/tether</code>, then
+        <code>tether login --server {{BASE_URL}}</code>.</li>
+      <li>Run <code>tether daemon install</code> to enable the per-user LaunchAgent.</li>
+    </ol>
+    <p class="meta" style="margin:12px 0 0">This is a command-line client archive, not a signed
+      macOS .app bundle. macOS may ask for approval before running a binary downloaded from the web;
+      verify <code>SHA256SUMS</code> first.</p>
+  </div>
 
   <h2>Start a line</h2>
   <div class="card">
