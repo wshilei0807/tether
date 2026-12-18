@@ -33,6 +33,14 @@ jobs:
             os: windows
             runner: ubuntu-22.04
             glibc_max: ""
+          - target: x86_64-apple-darwin
+            os: macos
+            runner: macos-13
+            glibc_max: ""
+          - target: aarch64-apple-darwin
+            os: macos
+            runner: macos-14
+            glibc_max: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +53,10 @@ jobs:
       - name: Install mingw-w64
         if: matrix.os == 'windows'
         run: sudo apt-get update && sudo apt-get install -y mingw-w64 zip
+
+      - name: Install macOS target
+        if: matrix.os == 'macos'
+        run: rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -60,7 +72,11 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum -c SHA256SUMS
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c SHA256SUMS
+          else
+            shasum -a 256 -c SHA256SUMS
+          fi
           tmp=$(mktemp -d)
           if ls ./*.zip >/dev/null 2>&1; then
             unzip -q ./*.zip -d "$tmp"
@@ -76,6 +92,13 @@ jobs:
               for prog in tether tetherd tether-server; do
                 file "$bin/$prog.exe" | grep -q "PE32+ executable"
               done
+              ;;
+            *apple*)
+              # macOS runners can execute the target binaries, proving the archive is usable on Mac.
+              for prog in tether tetherd tether-server; do
+                "$bin/$prog" --version
+              done
+              file "$bin/tether" | grep -q "Mach-O"
               ;;
             *)
               for prog in tether tetherd tether-server; do

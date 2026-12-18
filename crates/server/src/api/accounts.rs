@@ -147,6 +147,16 @@ pub async fn register(
     }
 
     let (token, expires_at) = issue_token(&state, id, role)?;
+    crate::audit::record(
+        &state,
+        Some(id),
+        "auth.register",
+        Some(&email),
+        json!({
+            "role": role,
+        }),
+    )
+    .await;
     Ok(Json(AuthResp {
         token,
         expires_at,
@@ -175,6 +185,7 @@ pub async fn renew(State(state): State<AppState>, headers: HeaderMap) -> ApiResu
     let (email, display, role, balance, limit) =
         row.ok_or_else(|| ApiError::unauthorized("account is no longer active"))?;
     let (token, expires_at) = issue_token(&state, id, &role)?;
+    crate::audit::record(&state, Some(id), "auth.renew", None, json!({})).await;
     Ok(Json(AuthResp {
         token,
         expires_at,
@@ -232,8 +243,8 @@ pub async fn login(
     if status != "active" {
         return Err(ApiError::forbidden("account is suspended"));
     }
-
     let (token, expires_at) = issue_token(&state, id, &role)?;
+    crate::audit::record(&state, Some(id), "auth.login", None, json!({})).await;
     Ok(Json(AuthResp {
         token,
         expires_at,

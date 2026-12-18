@@ -755,10 +755,15 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
     println!("tether {}", env!("CARGO_PKG_VERSION"));
     println!("daemon   {}", daemon_line());
     let diag = crate::diagnostics::run_all(host.as_deref()).await;
-
+    let posture = crate::posture::run(
+        state.is_logged_in().then(|| state.base_url()).as_deref(),
+        state.is_logged_in().then_some(state.token.as_str()),
+    )
+    .await;
     if !state.is_logged_in() {
         println!("login    no  (run `tether login --server <url>`)");
         print_diagnostics(&diag);
+        print_posture(&posture);
         return Ok(());
     }
     println!("server   {}", state.base_url());
@@ -770,6 +775,7 @@ async fn doctor(state: &State, json: bool, host: Option<String>) -> Result<()> {
             &state.email
         }
     );
+    print_posture(&posture);
 
     // 1. Control plane.
     match http()?
@@ -949,9 +955,24 @@ fn print_diagnostics(diag: &crate::diagnostics::Diagnostics) {
     println!("  conclusion  {}", i.conclusion);
 }
 
+fn print_posture(report: &crate::posture::PostureReport) {
+    println!("posture");
+    for check in &report.checks {
+        println!(
+            "  {:<16} {:?}  {}",
+            check.check_id, check.status, check.reason
+        );
+    }
+}
+
 /// Machine readable form of `tether doctor`.
 async fn doctor_json(state: &State, host: Option<String>) -> Result<()> {
     let diag = crate::diagnostics::run_all(host.as_deref()).await;
+    let posture = crate::posture::run(
+        state.is_logged_in().then(|| state.base_url()).as_deref(),
+        state.is_logged_in().then_some(state.token.as_str()),
+    )
+    .await;
     let mut report = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "daemon": daemon_line(),
@@ -961,6 +982,7 @@ async fn doctor_json(state: &State, host: Option<String>) -> Result<()> {
         "line": if state.is_logged_in() { "syncing" } else { "off" },
         "claude_version_policy": state.claude.summary(),
         "diagnostics": diag,
+        "posture": posture,
     });
     if state.is_logged_in() {
         let control = http()?

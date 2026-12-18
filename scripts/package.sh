@@ -111,6 +111,14 @@ EOF
 done
 
 # Checksums last, over whatever was produced, so a download can be verified without the repo.
-(cd "$DIST" && sha256sum tether-*.tar.gz tether-*.zip 2>/dev/null >SHA256SUMS || true)
+if command -v sha256sum >/dev/null 2>&1; then
+  checksum_cmd=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  checksum_cmd=(shasum -a 256)
+else
+  echo "sha256sum or shasum is required to write checksums" >&2
+  exit 1
+fi
+(cd "$DIST" && "${checksum_cmd[@]}" tether-*.tar.gz tether-*.zip 2>/dev/null >SHA256SUMS || true)
 echo "==> dist/SHA256SUMS"
 cat "$DIST/SHA256SUMS"

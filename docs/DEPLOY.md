@@ -43,12 +43,15 @@ Useful optional ones:
 | `TETHER_LOGIN_WINDOW_SECONDS` | `900` | How long a failure keeps counting. An occasional typo days apart never accumulates into a ban. |
 | `TETHER_LOGIN_BAN_SECONDS` | `86400` | Ban length, counted from the failure that tripped it. |
 | `TETHER_DB_POOL` | `16` | Postgres connections per replica. Keep `replicas × TETHER_DB_POOL` below `max_connections`. |
+| `TETHER_JWT_TTL` | `604800` | Access-token lifetime in seconds. |
+| `TETHER_JWT_ISSUER` | `tether-control-plane` | Required JWT issuer claim; identical across replicas. |
+| `TETHER_JWT_AUDIENCE` | `tether-client` | Required JWT audience claim; clients must match it. |
 | `TETHER_SESSION_TTL` | `900` | Default session lifetime in seconds, used when a node does not override it. |
 
 Health probes:
 
 * `GET /healthz` – process is up. Never touches the database.
-* `GET /readyz`  – database reachable; returns attached node count.
+* `GET /posture` – authenticated client posture checks, including client version, platform and control-plane clock skew.
 
 ### Sign-in throttling
 

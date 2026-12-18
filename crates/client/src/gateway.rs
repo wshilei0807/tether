@@ -75,6 +75,7 @@ pub async fn serve(gw: Arc<Gateway>) -> Result<()> {
         .route("/link/wake", post(link_wake))
         .route("/line/history", get(line_history))
         .route("/diagnostics", get(diagnostics))
+        .route("/posture", get(posture))
         .route("/guard", get(guard_status))
         .route("/", get(dashboard))
         .route("/ui", get(dashboard))
@@ -196,6 +197,12 @@ async fn link_wake(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
 /// cannot answer. See `history` for why the ring is bounded and persisted.
 async fn line_history(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
     Json(serde_json::to_value(gw.monitor.history()).unwrap_or_else(|_| json!({})))
+}
+
+async fn posture(State(gw): State<Arc<Gateway>>) -> Json<serde_json::Value> {
+    let report =
+        crate::posture::run(Some(&gw.cfg.state.base_url()), Some(&gw.cfg.state.token)).await;
+    Json(serde_json::to_value(report).unwrap_or_else(|_| json!({})))
 }
 
 /// The same three read-only checks `tether doctor` runs, for the panel's diagnostics fold-out.

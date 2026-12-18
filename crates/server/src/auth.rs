@@ -22,6 +22,8 @@ pub struct Claims {
     pub role: String,
     pub iat: i64,
     pub exp: i64,
+    pub iss: String,
+    pub aud: String,
     /// Token kind, always `access` for now, leaving room for refresh tokens.
     pub typ: String,
 }
@@ -51,6 +53,8 @@ pub fn issue_token(state: &AppState, account_id: Uuid, role: &str) -> ApiResult<
         role: role.to_string(),
         iat: now.timestamp(),
         exp: exp.timestamp(),
+        iss: state.cfg.jwt_issuer.clone(),
+        aud: state.cfg.jwt_audience.clone(),
         typ: "access".into(),
     };
     let token = encode(
@@ -64,7 +68,9 @@ pub fn issue_token(state: &AppState, account_id: Uuid, role: &str) -> ApiResult<
 
 pub fn decode_token(state: &AppState, token: &str) -> ApiResult<Claims> {
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.set_required_spec_claims(&["exp", "sub"]);
+    validation.set_required_spec_claims(&["exp", "sub", "iss", "aud"]);
+    validation.set_issuer(&[state.cfg.jwt_issuer.as_str()]);
+    validation.set_audience(&[state.cfg.jwt_audience.as_str()]);
     let data = decode::<Claims>(
         token,
         &DecodingKey::from_secret(state.cfg.jwt_secret.as_bytes()),
@@ -78,7 +84,9 @@ pub fn decode_token(state: &AppState, token: &str) -> ApiResult<Claims> {
 /// accepted for tokens that expired recently; an old token cannot be used to mint a new session.
 pub fn decode_refreshable_token(state: &AppState, token: &str) -> ApiResult<Claims> {
     let mut validation = Validation::new(Algorithm::HS256);
-    validation.set_required_spec_claims(&["exp", "sub"]);
+    validation.set_required_spec_claims(&["exp", "sub", "iss", "aud"]);
+    validation.set_issuer(&[state.cfg.jwt_issuer.as_str()]);
+    validation.set_audience(&[state.cfg.jwt_audience.as_str()]);
     validation.leeway = 300;
     let claims = decode::<Claims>(
         token,

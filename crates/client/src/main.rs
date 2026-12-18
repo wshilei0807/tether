@@ -31,6 +31,7 @@ mod health;
 mod history;
 mod link;
 mod policy_sync;
+mod posture;
 mod power;
 mod session;
 mod store;

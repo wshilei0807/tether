@@ -18,6 +18,10 @@ pub struct Config {
     pub jwt_secret: String,
     /// JWT lifetime in seconds.
     pub jwt_ttl: i64,
+    /// JWT issuer claim, shared by all control-plane replicas.
+    pub jwt_issuer: String,
+    /// JWT audience claim expected from clients.
+    pub jwt_audience: String,
     /// Lifetime of a session ticket in seconds when the node does not specify one.
     pub session_ttl: i64,
     /// Maximum database connections per replica.
@@ -60,6 +64,8 @@ impl Config {
             relay_public: parse("TETHER_RELAY_PUBLIC", "127.0.0.1:4433")?,
             jwt_secret: env("TETHER_JWT_SECRET").context("TETHER_JWT_SECRET is required")?,
             jwt_ttl: parse("TETHER_JWT_TTL", "604800")?.parse()?,
+            jwt_issuer: parse("TETHER_JWT_ISSUER", "tether-control-plane")?,
+            jwt_audience: parse("TETHER_JWT_AUDIENCE", "tether-client")?,
             session_ttl: parse("TETHER_SESSION_TTL", "900")?.parse()?,
             db_pool: parse("TETHER_DB_POOL", "16")?.parse()?,
             open_registration: parse("TETHER_OPEN_REGISTRATION", "true")? != "false",

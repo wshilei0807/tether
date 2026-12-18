@@ -25,10 +25,16 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/api/v1/time", get(server_time))
         .route("/api/v1/admin/accounts", get(list_accounts))
         .route("/api/v1/admin/accounts/{id}/suspend", post(suspend))
         .route("/api/v1/admin/accounts/{id}/resume", post(resume))
         .route("/api/v1/admin/stats", get(stats))
+}
+
+/// Authenticated server time for client clock-skew posture checks.
+pub async fn server_time(Bearer(_auth): Bearer) -> Json<Value> {
+    Json(json!({ "unix_ms": chrono::Utc::now().timestamp_millis() }))
 }
 
 /// Liveness: the process is up. Never touches the database, so a slow DB cannot restart the pod.
@@ -71,14 +77,26 @@ pub async fn list_accounts(
 }
 
 async fn set_status(state: &AppState, id: Uuid, status: &str) -> ApiResult<Json<Value>> {
+    let mut tx = state.pool.begin().await?;
     let res = sqlx::query("UPDATE accounts SET status = $2, updated_at = now() WHERE id = $1")
         .bind(id)
         .bind(status)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     if res.rows_affected() == 0 {
         return Err(ApiError::not_found("account not found"));
     }
+
+    // A suspended account must not retain already-issued control-plane sessions.
+    if status == "suspended" {
+        sqlx::query(
+            "UPDATE sessions SET revoked_at = now() WHERE account_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({ "id": id, "status": status })))
 }
 
@@ -88,8 +106,16 @@ pub async fn suspend(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    crate::sessions::revoke_all(&state, id).await?;
-    set_status(&state, id, "suspended").await
+    let response = set_status(&state, id, "suspended").await?;
+    crate::audit::record(
+        &state,
+        Some(auth.id),
+        "admin.account_suspend",
+        Some(&id.to_string()),
+        json!({}),
+    )
+    .await;
+    Ok(response)
 }
 
 pub async fn resume(
@@ -98,7 +124,16 @@ pub async fn resume(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     auth.require_admin()?;
-    set_status(&state, id, "active").await
+    let response = set_status(&state, id, "active").await?;
+    crate::audit::record(
+        &state,
+        Some(auth.id),
+        "admin.account_resume",
+        Some(&id.to_string()),
+        json!({}),
+    )
+    .await;
+    Ok(response)
 }
 
 pub async fn stats(State(state): State<AppState>, Bearer(auth): Bearer) -> ApiResult<Json<Value>> {
