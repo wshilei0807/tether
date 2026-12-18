@@ -18,6 +18,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod apps;
 mod brand;
 mod cli;
 mod config;

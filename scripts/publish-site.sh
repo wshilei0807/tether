@@ -38,6 +38,8 @@ CHECK=0
 INSTALL_ARCHIVES=1
 LINUX_TARGET=x86_64-unknown-linux-gnu
 WINDOWS_TARGET=x86_64-pc-windows-gnu
+MAC_INTEL_TARGET=x86_64-apple-darwin
+MAC_ARM_TARGET=aarch64-apple-darwin
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31mFAIL:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -74,6 +76,8 @@ log "version $VERSION"
 
 LINUX_NAME=tether-$VERSION-$LINUX_TARGET.tar.gz
 WINDOWS_NAME=tether-$VERSION-$WINDOWS_TARGET.zip
+MAC_INTEL_NAME=tether-$VERSION-$MAC_INTEL_TARGET.tar.gz
+MAC_ARM_NAME=tether-$VERSION-$MAC_ARM_TARGET.tar.gz
 SUMS_NAME=SHA256SUMS
 
 # Resolve owner/repo and the token once; both the release fetch and the local-build check need them.
@@ -122,7 +126,7 @@ fetch_release() {
     fail "asked for v$VERSION but got $release_tag from $REPO_PATH"
 
   mkdir -p "$dest"
-  for name in "$LINUX_NAME" "$WINDOWS_NAME" "$SUMS_NAME"; do
+  for name in "$LINUX_NAME" "$WINDOWS_NAME" "$MAC_INTEL_NAME" "$MAC_ARM_NAME" "$SUMS_NAME"; do
     local id
     id=$(printf '%s' "$json" |
       python3 -c "import json,sys;print(next((a['id'] for a in json.load(sys.stdin)['assets'] if a['name']=='$name'),''))")
@@ -163,17 +167,19 @@ release_dir() {
 
 LINUX_FILE=$SRC/$LINUX_NAME
 WINDOWS_FILE=$SRC/$WINDOWS_NAME
+MAC_INTEL_FILE=$SRC/$MAC_INTEL_NAME
+MAC_ARM_FILE=$SRC/$MAC_ARM_NAME
 SUMS_FILE=$SRC/$SUMS_NAME
 
 # A page that links a missing archive serves a 404, which is exactly the failure this script exists
 # to prevent. Require both archives and the checksum file to exist under this version's names.
-for f in "$LINUX_FILE" "$WINDOWS_FILE"; do
+for f in "$LINUX_FILE" "$WINDOWS_FILE" "$MAC_INTEL_FILE" "$MAC_ARM_FILE"; do
   [ -f "$f" ] || fail "missing $f; build it with scripts/package.sh before publishing $VERSION"
 done
 [ -f "$SUMS_FILE" ] || fail "missing $SUMS_FILE; checksums are part of the download"
 
 # The checksums must describe these files, or `sha256sum -c` on the user's machine fails.
-for f in "$LINUX_FILE" "$WINDOWS_FILE"; do
+for f in "$LINUX_FILE" "$WINDOWS_FILE" "$MAC_INTEL_FILE" "$MAC_ARM_FILE"; do
   base=$(basename "$f")
   want=$(awk -v n="$base" '{sub(/^\.\//,"",$2); if ($2==n) print $1}' "$SUMS_FILE" | head -1)
   [ -n "$want" ] || fail "$SUMS_FILE has no entry for $base; rebuild the checksums so they match the archives"
@@ -189,7 +195,7 @@ done
 # compares the local files against the release itself instead of trusting `dist/`.
 if [ "$SOURCE" = "dist" ]; then
   REL=$(release_dir)
-  for name in "$LINUX_NAME" "$WINDOWS_NAME"; do
+  for name in "$LINUX_NAME" "$WINDOWS_NAME" "$MAC_INTEL_NAME" "$MAC_ARM_NAME"; do
     cmp -s "$DIST/$name" "$REL/$name" || fail "\
 $DIST/$name is not the archive published in release v$VERSION (a local rebuild differs byte for byte).
   Publish from the release with no --from flag, or re-tag to publish this build."
@@ -199,12 +205,16 @@ fi
 
 LINUX_SIZE=$(human "$(stat -c %s "$LINUX_FILE")")
 WINDOWS_SIZE=$(human "$(stat -c %s "$WINDOWS_FILE")")
+MAC_INTEL_SIZE=$(human "$(stat -c %s "$MAC_INTEL_FILE")")
+MAC_ARM_SIZE=$(human "$(stat -c %s "$MAC_ARM_FILE")")
 HOST=$(printf '%s' "$BASE_URL" | sed -E 's|^https?://||; s|/.*$||')
 
 render() {
   sed -e "s|{{VERSION}}|$VERSION|g" \
       -e "s|{{LINUX_SIZE}}|$LINUX_SIZE|g" \
       -e "s|{{WINDOWS_SIZE}}|$WINDOWS_SIZE|g" \
+      -e "s|{{MAC_INTEL_SIZE}}|$MAC_INTEL_SIZE|g" \
+      -e "s|{{MAC_ARM_SIZE}}|$MAC_ARM_SIZE|g" \
       -e "s|{{BASE_URL}}|$BASE_URL|g" \
       -e "s|{{HOST}}|$HOST|g" \
       "$TMPL"
@@ -221,7 +231,7 @@ if [ "$CHECK" = "1" ]; then
     fail "$live is stale; rerun without --check to publish"
   fi
   # The page is only as good as the files behind it.
-  for name in "$LINUX_NAME" "$WINDOWS_NAME" "$SUMS_NAME"; do
+  for name in "$LINUX_NAME" "$WINDOWS_NAME" "$MAC_INTEL_NAME" "$MAC_ARM_NAME" "$SUMS_NAME"; do
     [ -f "$WEBROOT/download/$name" ] || fail "the page links $name but $WEBROOT/download/$name is missing"
     cmp -s "$SRC/$name" "$WEBROOT/download/$name" ||
       fail "$WEBROOT/download/$name differs from the published release $name"
@@ -233,18 +243,20 @@ fi
 if [ "$INSTALL_ARCHIVES" = "1" ]; then
   log "installing archives into $WEBROOT/download"
   mkdir -p "$WEBROOT/download"
-  install -m 0644 "$LINUX_FILE" "$WINDOWS_FILE" "$SUMS_FILE" "$WEBROOT/download/"
+  install -m 0644 "$LINUX_FILE" "$WINDOWS_FILE" "$MAC_INTEL_FILE" "$MAC_ARM_FILE" "$SUMS_FILE" "$WEBROOT/download/"
 
   # Superseded archives are removed, not left next to the current one. The page only links this
   # version, but the directory is public: an old file stays downloadable by anyone who kept the URL,
   # and those are exactly the builds a bug fix was published to replace. Matching is anchored on the
   # archive names this script writes, so nothing else in the web root can be caught by it.
   for stale in "$WEBROOT/download/tether-"*"-$LINUX_TARGET.tar.gz" \
-               "$WEBROOT/download/tether-"*"-$WINDOWS_TARGET.zip"; do
+               "$WEBROOT/download/tether-"*"-$WINDOWS_TARGET.zip" \
+               "$WEBROOT/download/tether-"*"-$MAC_INTEL_TARGET.tar.gz" \
+               "$WEBROOT/download/tether-"*"-$MAC_ARM_TARGET.tar.gz"; do
     [ -e "$stale" ] || continue
     base=$(basename "$stale")
     case "$base" in
-      "$LINUX_NAME"|"$WINDOWS_NAME") continue ;;
+      "$LINUX_NAME"|"$WINDOWS_NAME"|"$MAC_INTEL_NAME"|"$MAC_ARM_NAME") continue ;;
       "tether-$VERSION"-*) continue ;;
     esac
     rm -f "$stale"
@@ -264,8 +276,8 @@ log "published $BASE_URL/ (tether $VERSION)"
 if grep -q '{{' "$WEBROOT/index.html"; then
   fail "the rendered page still contains template placeholders"
 fi
-for name in "$LINUX_NAME" "$WINDOWS_NAME"; do
+for name in "$LINUX_NAME" "$WINDOWS_NAME" "$MAC_INTEL_NAME" "$MAC_ARM_NAME"; do
   grep -q "/download/$name" "$WEBROOT/index.html" ||
     fail "the rendered page does not link /download/$name"
 done
-log "page links both archives and SHA256SUMS for $VERSION"
+log "page links all platform archives and SHA256SUMS for $VERSION"

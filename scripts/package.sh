@@ -6,10 +6,10 @@
 # number, and a mismatch between them is the failure mode the protocol is designed to make loud.
 # A user who only needs the client still gets a tarball whose other binaries are inert.
 #
-# Usage: scripts/package.sh [--target <triple>]...
+# Usage: scripts/package.sh [--target <triple>]... [--component client|server]
 #
-# With no arguments, packages the host target. Artifacts land in dist/ and are named
-# tether-<version>-<target>.tar.gz (Linux/macOS) or .zip (Windows).
+# Desktop targets package only the consumer client. The control plane is packaged only for Linux;
+# production deployments run it in Ubuntu Docker rather than on Windows or macOS.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,12 +21,15 @@ DIST="$ROOT/dist"
 mkdir -p "$DIST"
 
 targets=()
+component=auto
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) targets+=("$2"); shift 2 ;;
+    --component) component=${2:?--component needs client or server}; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+case "$component" in auto|client|server) ;; *) echo "--component must be client or server" >&2; exit 2 ;; esac
 if [ ${#targets[@]} -eq 0 ]; then
   targets=("$(rustc -vV | sed -n 's/^host: //p')")
 fi
@@ -42,9 +45,29 @@ cross_env() {
 }
 
 for target in "${targets[@]}"; do
-  echo "==> building $target"
+  echo "==> building $target ($component)"
+  if [ "$component" = server ] && [[ "$target" != *linux* ]]; then
+    echo "server component is only supported for a Linux target (the production server runs in Ubuntu Docker)" >&2
+    exit 2
+  fi
+  selected_component=$component
+  if [ "$selected_component" = auto ]; then
+    if [[ "$target" == *windows* || "$target" == *apple* ]]; then
+      selected_component=client
+    else
+      selected_component=server
+    fi
+  fi
+  # Build only the component shipped in this archive. In particular, desktop targets must not
+  # cross-compile the Ubuntu control plane and node binaries.
+  packages=()
+  if [ "$selected_component" = client ]; then
+    packages=(-p tether-client)
+  else
+    packages=(-p tether-server -p tether-node)
+  fi
   # shellcheck disable=SC2046
-  env $(cross_env "$target") cargo build --release --workspace --target "$target"
+  env $(cross_env "$target") cargo build --release "${packages[@]}" --target "$target"
 
   bindir="target/$target/release"
   name="tether-$VERSION-$target"
@@ -54,50 +77,49 @@ for target in "${targets[@]}"; do
 
   ext=""
   [[ "$target" == *windows* ]] && ext=".exe"
-  for prog in tether tetherd tether-server; do
+  programs=(tether)
+  if [ "$selected_component" = server ]; then
+    programs=(tether-server tetherd)
+  fi
+  for prog in "${programs[@]}"; do
     src="$bindir/$prog$ext"
     [ -f "$src" ] || { echo "missing $src" >&2; exit 1; }
     cp "$src" "$stage/bin/"
   done
 
-  # Ship the operator-facing pieces with the binaries so an archive is self-contained: the service
-  # unit, the compose topology and the deployment guide. A release that is only binaries forces the
-  # user back to the repo at the exact moment they are trying to leave it.
-  cp deploy/tetherd.service "$stage/"
-  cp deploy/docker-compose.host-nginx.yml "$stage/"
-  cp deploy/.env.example "$stage/"
-  cp docs/DEPLOY.md "$stage/"
-  cp README.md "$stage/"
-  cp LICENSE "$stage/" 2>/dev/null || true
+  # Ship only the operator-facing material relevant to this component. Desktop archives must not
+  # suggest that a Windows/macOS user should run the Ubuntu control plane locally.
+  if [ "$selected_component" = client ]; then
+    cp README.md "$stage/"
+    cat >"$stage/INSTALL.txt" <<EOF
+Tether $VERSION — $target consumer client
 
-  # An install note that answers the two questions the docs assume: where do the files go, and what
-  # is the shortest path to a working line.
-  cat >"$stage/INSTALL.txt" <<EOF
-Tether $VERSION — $target
+1. Put bin/tether on your PATH.
+2. Start PowerShell or Terminal and run:
+     tether login --server https://your-control-plane
+     tether daemon install
+3. Launch a supported Agent through the private line:
+     tether app run claude -- claude
+     tether app run codex -- codex
 
-bin/tether-server   control plane (runs in Docker; see docker-compose.host-nginx.yml)
-bin/tetherd         sharing agent: install on the machine that owns the credential
-bin/tether          consumer client: install on the machine that uses the shared line
-
-Consumer client (the common case)
-  1. Put bin/tether on your PATH.
-  2. tether login --server https://your-control-plane
-  3. tether                 # starts the always-on supervisor and installs autostart
-  4. Point your tool at the address the panel shows:
-       ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
-
-Sharing agent (the machine with the credential)
-  1. Put bin/tetherd on your PATH.
-  2. Create /etc/tether/node.toml (see DEPLOY.md), then:
-       sudo cp tetherd.service /etc/systemd/system/
-       sudo systemctl enable --now tetherd
-
-Control plane
-  See DEPLOY.md and docker-compose.host-nginx.yml.
-
-Every program accepts --version and --help. They are built from one commit and share a wire
-protocol, so run matching versions on both ends of a line.
+The control plane and relay run in Ubuntu Docker. This archive contains only the Windows/macOS
+consumer client. See README.md for the supported environment variables and fail-closed behavior.
 EOF
+  else
+    cp deploy/tetherd.service "$stage/"
+    cp deploy/docker-compose.host-nginx.yml "$stage/"
+    cp deploy/.env.example "$stage/"
+    cp docs/DEPLOY.md "$stage/"
+    cp README.md "$stage/"
+    cp LICENSE "$stage/" 2>/dev/null || true
+    cat >"$stage/INSTALL.txt" <<EOF
+Tether $VERSION — $target Ubuntu server/node components
+
+The control plane runs in Ubuntu Docker. See docker-compose.host-nginx.yml and DEPLOY.md.
+The sharing agent runs on the machine that owns the provider credential.
+EOF
+  fi
+
 
   if [[ "$target" == *windows* ]]; then
     (cd "$DIST" && zip -qr "$name.zip" "$name")

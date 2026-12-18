@@ -26,18 +26,22 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
+            component: server
             os: linux
             runner: ubuntu-22.04
             glibc_max: "2.35"
           - target: x86_64-pc-windows-gnu
+            component: client
             os: windows
             runner: ubuntu-22.04
             glibc_max: ""
           - target: x86_64-apple-darwin
+            component: client
             os: macos
             runner: macos-13
             glibc_max: ""
           - target: aarch64-apple-darwin
+            component: client
             os: macos
             runner: macos-14
             glibc_max: ""
@@ -66,7 +70,7 @@ jobs:
           key: release-${{ matrix.target }}-${{ matrix.runner }}
 
       - name: Build archive
-        run: ./scripts/package.sh --target ${{ matrix.target }}
+        run: ./scripts/package.sh --target ${{ matrix.target }} --component ${{ matrix.component }}
 
       - name: Smoke-test the archive
         run: |
@@ -87,26 +91,18 @@ jobs:
           ls -l "$bin"
           case "${{ matrix.target }}" in
             *windows*)
-              # A Windows archive cannot execute on this runner, so prove each expected program is
-              # a real PE32+ image rather than assuming the build produced one.
-              for prog in tether tetherd tether-server; do
-                file "$bin/$prog.exe" | grep -q "PE32+ executable"
-              done
+              # A Windows archive cannot execute on this runner, so prove the client is a real PE32+ image.
+              file "$bin/tether.exe" | grep -q "PE32+ executable"
               ;;
             *apple*)
-              # macOS runners can execute the target binaries, proving the archive is usable on Mac.
-              for prog in tether tetherd tether-server; do
-                "$bin/$prog" --version
-              done
+              # macOS runners can execute the client archive, proving it is usable on Mac.
+              "$bin/tether" --version
               file "$bin/tether" | grep -q "Mach-O"
               ;;
             *)
-              for prog in tether tetherd tether-server; do
-                "$bin/$prog" --version
-              done
-              # The runner's glibc is the floor for this binary; assert it, so a future runner
-              # upgrade that raises the floor fails here instead of failing on a user's host.
-              max=$(objdump -T "$bin/tether" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' |
+              "$bin/tether-server" --version
+              "$bin/tetherd" --version
+              max=$(objdump -T "$bin/tether-server" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' |
                     sort -Vu | tail -1)
               echo "highest glibc requirement: $max (allowed ${{ matrix.glibc_max }})"
               if [ "$(printf '%s\n%s\n' "$max" "${{ matrix.glibc_max }}" | sort -V | tail -1)" != "${{ matrix.glibc_max }}" ]; then

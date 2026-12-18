@@ -1,5 +1,11 @@
 # Deploying Tether
 
+For new production installations, use the official NetBird architecture described in
+[NETBIRD_DEPLOYMENT.md](NETBIRD_DEPLOYMENT.md): Ubuntu Docker hosts the NetBird control plane,
+Windows/macOS use the official desktop clients, and a separate Ubuntu host provides the Exit Node.
+This document describes the legacy Rust `tether-server`/`tetherd` deployment for existing users and
+regression testing.
+
 Three moving parts, each independently scalable:
 
 | Component | Binary | Role |
@@ -11,7 +17,7 @@ Three moving parts, each independently scalable:
 The control plane is **stateless**. Everything that matters lives in Postgres, so replicas are
 interchangeable and can be added or removed at any time.
 
-## 1. Bring up the control plane
+The control plane deployment target is Ubuntu running Docker Compose. Windows and macOS are client-only platforms: install `tether` there and do not install `tether-server` or the Docker stack. The optional `tetherd` sharing agent can run in the Ubuntu Docker environment when the provider credential is hosted there, or on another credential-owning machine.
 
 ```bash
 cd deploy

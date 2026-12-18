@@ -1,19 +1,22 @@
-# Tether — shared Claude/GPT platform
+# Tether — NetBird-based shared Claude/GPT access
 
-A platform for sharing Claude and GPT access between machines. The client a user installs is
-**Tether** (`tether`): a private line over the shared node. Tether ties your local tool to a
-credential you do not own, and seals the traffic end to end.
+The recommended production architecture uses the official NetBird network stack: Windows and macOS
+run the official NetBird Desktop Client, the NetBird control plane runs in Ubuntu Docker, and a
+separate Ubuntu host provides the Exit Node. This keeps the desktop client, control plane, and
+internet egress responsibilities separate.
 
-* **Control plane** (`tether-server`) — accounts, billing, node registry, session minting, QUIC relay.
-  Stateless; scales horizontally behind any load balancer. Deploys with Docker Compose.
-* **Sharing agent** (`tetherd`) — install on the machine that owns the Claude/GPT credential. Turns it
-  into a node that peers can consume.
-* **Client** (`tether`) — install on the consuming machine. Always on: a supervisor (`tether daemon run`) keeps a
-  local Anthropic/OpenAI-compatible gateway running, so existing tools work by pointing at
-  `http://127.0.0.1:8787`.
+See [docs/NETBIRD_DEPLOYMENT.md](docs/NETBIRD_DEPLOYMENT.md) for the production deployment
+runbook. The older Rust `tether` client/server implementation remains in this repository for legacy
+deployments, development, and regression tests; it is not the recommended replacement for the
+official NetBird desktop client.
 
-Peers connect **directly over QUIC** (P2P) where possible, with a reverse-punch and relay fallback.
-Payloads are sealed end to end, so the relay only ever sees ciphertext.
+## Recommended topology
+
+```text
+Ubuntu Docker: NetBird Management, Dashboard, Signal, Relay, STUN/TURN
+Separate Ubuntu: NetBird routing peer, NAT, forwarding, Block LAN Access
+Windows/macOS: official NetBird Desktop Client, Exit Node default route
+```
 
 ## Repository layout
 
@@ -110,6 +113,37 @@ defeat provider abuse detection is out of scope, and `docs/ffsb-to-tether-gaps.m
 the same reason it rules out TLS interception.
 
 See [docs/DEPLOY.md](docs/DEPLOY.md) for the full walkthrough, HA layout and billing details.
+
+The deployment boundary is fixed: the control plane runs in Docker on Ubuntu, while Windows and macOS machines install only the consumer client. Do not run `tether-server` on a desktop machine. The optional `tetherd` sharing agent may run in the Ubuntu Docker environment when the provider credential is hosted there, or on another credential-owning machine:
+
+```text
+Windows x86_64       tether-<version>-x86_64-pc-windows-gnu.zip
+macOS Intel          tether-<version>-x86_64-apple-darwin.tar.gz
+macOS Apple Silicon  tether-<version>-aarch64-apple-darwin.tar.gz
+Ubuntu server        tether-<version>-x86_64-unknown-linux-gnu.tar.gz
+```
+
+On Windows, run `tether` from PowerShell. The egress guard uses Windows Filtering Platform when
+available and requires an elevated installation for packet-filter changes. On macOS, the client uses
+its LaunchAgent for autostart and the `pf` guard requires administrator authorization. If the guard
+cannot be installed, Tether reports `unprotected` instead of claiming that traffic is blocked.
+
+
+
+Tether also provides a Local-AI-Route-like **process-scoped launcher**. It does not change the system proxy or default route. Instead, it starts the supervisor, waits for the local gateway, and injects compatible endpoint variables into only the child process:
+
+```bash
+tether app list
+tether app run claude -- claude
+# OpenAI-compatible CLI
+tether app run codex -- codex
+# Custom executable using both endpoint families
+tether app run generic --command /path/to/agent -- --workspace ~/project
+```
+
+Built-in profiles are `claude`, `codex`, `cursor`, `gemini`, and `generic`. The local gateway is still the enforcement point: it refuses requests when the line is down, and the egress guard blocks known provider addresses during outages. Applications that ignore standard base-URL settings cannot be transparently captured by this launcher; full process interception requires an OS-specific proxy/TUN backend and is intentionally a separate phase.
+
+The launcher is suitable for Claude Code, Codex and other clients that honor `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`. It does not download or redistribute third-party applications, and it does not bypass provider security controls.
 
 ## Tests
 

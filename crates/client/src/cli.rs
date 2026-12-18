@@ -8,6 +8,9 @@
 //! tether nodes
 //! tether use nd_xxx          # pin a node
 //! tether claude status
+//! tether app list
+//! tether app run claude -- claude --help
+//! tether app run codex -- codex
 //! tether status
 //! ```
 
@@ -103,6 +106,11 @@ enum Command {
         #[command(subcommand)]
         action: ClaudeAction,
     },
+    /// Launch one AI application with Tether-only provider endpoints.
+    App {
+        #[command(subcommand)]
+        action: AppAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -129,6 +137,26 @@ enum DaemonAction {
     Logs {
         #[arg(long, default_value_t = 40)]
         lines: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AppAction {
+    /// List the built-in process-scoped profiles.
+    List,
+    /// Start the selected application after the local gateway is healthy.
+    Run {
+        /// Built-in profile: claude, codex, cursor, gemini, or generic.
+        profile: String,
+        /// Override the executable (useful for a CLI installed outside PATH).
+        #[arg(long)]
+        command: Option<String>,
+        /// Maximum time to wait for the local gateway.
+        #[arg(long, default_value_t = 20)]
+        wait_secs: u64,
+        /// Arguments passed to the child process. Use `--` before them.
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
     },
 }
 
@@ -233,6 +261,25 @@ pub async fn run() -> Result<()> {
         Some(Command::Line { json }) => line(&state, json).await,
         Some(Command::Daemon { action }) => daemon_cmd(action).await,
         Some(Command::Claude { action }) => claude_cmd(action, &mut state),
+        Some(Command::App { action }) => app_cmd(action).await,
+    }
+}
+
+async fn app_cmd(action: AppAction) -> Result<()> {
+    match action {
+        AppAction::List => {
+            crate::apps::list();
+            Ok(())
+        }
+        AppAction::Run {
+            profile,
+            command,
+            wait_secs,
+            args,
+        } => {
+            let status = crate::apps::run(profile, command, args, wait_secs).await?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
     }
 }
 

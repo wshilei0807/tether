@@ -55,22 +55,32 @@ VER=$(cargo metadata --format-version 1 --no-deps |
   python3 -c 'import json,sys;print(json.load(sys.stdin)["packages"][0]["version"])')
 LINUX=tether-$VER-x86_64-unknown-linux-gnu.tar.gz
 WINDOWS=tether-$VER-x86_64-pc-windows-gnu.zip
+MAC_INTEL=tether-$VER-x86_64-apple-darwin.tar.gz
+MAC_ARM=tether-$VER-aarch64-apple-darwin.tar.gz
 
 # "Published release": the real bytes.
 mkdir -p "$WORK/release" "$WORK/dist" "$WORK/dist/empty"
 printf 'published linux\n' >"$WORK/release/$LINUX"
 printf 'published windows\n' >"$WORK/release/$WINDOWS"
-printf '%s  %s\n%s  %s\n' \
+printf 'published mac intel\n' >"$WORK/release/$MAC_INTEL"
+printf 'published mac arm\n' >"$WORK/release/$MAC_ARM"
+printf '%s  %s\n%s  %s\n%s  %s\n%s  %s\n' \
   "$(sha256sum "$WORK/release/$LINUX" | awk '{print $1}')" "$LINUX" \
   "$(sha256sum "$WORK/release/$WINDOWS" | awk '{print $1}')" "$WINDOWS" \
+  "$(sha256sum "$WORK/release/$MAC_INTEL" | awk '{print $1}')" "$MAC_INTEL" \
+  "$(sha256sum "$WORK/release/$MAC_ARM" | awk '{print $1}')" "$MAC_ARM" \
   >"$WORK/release/SHA256SUMS"
 
 # "Local rebuild": different bytes, with its own matching checksums, so it is internally consistent.
 printf 'rebuilt linux\n' >"$WORK/dist/$LINUX"
 printf 'rebuilt windows\n' >"$WORK/dist/$WINDOWS"
-printf '%s  %s\n%s  %s\n' \
+printf 'rebuilt mac intel\n' >"$WORK/dist/$MAC_INTEL"
+printf 'rebuilt mac arm\n' >"$WORK/dist/$MAC_ARM"
+printf '%s  %s\n%s  %s\n%s  %s\n%s  %s\n' \
   "$(sha256sum "$WORK/dist/$LINUX" | awk '{print $1}')" "$LINUX" \
   "$(sha256sum "$WORK/dist/$WINDOWS" | awk '{print $1}')" "$WINDOWS" \
+  "$(sha256sum "$WORK/dist/$MAC_INTEL" | awk '{print $1}')" "$MAC_INTEL" \
+  "$(sha256sum "$WORK/dist/$MAC_ARM" | awk '{print $1}')" "$MAC_ARM" \
   >"$WORK/dist/SHA256SUMS"
 
 expect_fail "is not the archive published in release" \
@@ -79,7 +89,7 @@ expect_fail "is not the archive published in release" \
   ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist" --from dist
 
 echo "== publish-site: accepts archives that are the release =="
-cp "$WORK/release/$LINUX" "$WORK/release/$WINDOWS" "$WORK/release/SHA256SUMS" "$WORK/dist/"
+cp "$WORK/release/$LINUX" "$WORK/release/$WINDOWS" "$WORK/release/$MAC_INTEL" "$WORK/release/$MAC_ARM" "$WORK/release/SHA256SUMS" "$WORK/dist/"
 env REFERENCE_DIR="$WORK/release" \
   ./scripts/publish-site.sh --webroot "$WORK/www" --dist "$WORK/dist" --from dist >/dev/null ||
   fail "publish-site rejected archives that are byte-identical to the release"
@@ -104,6 +114,8 @@ STALE_WWW=$WORK/www-stale
 mkdir -p "$STALE_WWW/download"
 printf 'old linux\n' >"$STALE_WWW/download/tether-0.0.1-x86_64-unknown-linux-gnu.tar.gz"
 printf 'old windows\n' >"$STALE_WWW/download/tether-0.0.1-x86_64-pc-windows-gnu.zip"
+printf 'old mac intel\n' >"$STALE_WWW/download/tether-0.0.1-x86_64-apple-darwin.tar.gz"
+printf 'old mac arm\n' >"$STALE_WWW/download/tether-0.0.1-aarch64-apple-darwin.tar.gz"
 printf 'not ours\n' >"$STALE_WWW/download/notes.txt"
 printf 'not ours either\n' >"$STALE_WWW/download/ubuntu-22.04.iso"
 env REFERENCE_DIR="$WORK/release" \
@@ -113,9 +125,14 @@ env REFERENCE_DIR="$WORK/release" \
   fail "the superseded Linux archive is still downloadable"
 [ ! -e "$STALE_WWW/download/tether-0.0.1-x86_64-pc-windows-gnu.zip" ] ||
   fail "the superseded Windows archive is still downloadable"
+[ ! -e "$STALE_WWW/download/tether-0.0.1-aarch64-apple-darwin.tar.gz" ] ||
+  fail "the superseded Apple Silicon archive is still downloadable"
+[ ! -e "$STALE_WWW/download/tether-0.0.1-x86_64-apple-darwin.tar.gz" ] ||
+  fail "the superseded Intel macOS archive is still downloadable"
 [ -f "$STALE_WWW/download/notes.txt" ] || fail "an unrelated file was deleted with the archives"
 [ -f "$STALE_WWW/download/ubuntu-22.04.iso" ] || fail "an unrelated file was deleted with the archives"
-[ -f "$STALE_WWW/download/$LINUX" ] && [ -f "$STALE_WWW/download/$WINDOWS" ] ||
+[ -f "$STALE_WWW/download/$LINUX" ] && [ -f "$STALE_WWW/download/$WINDOWS" ] &&
+  [ -f "$STALE_WWW/download/$MAC_INTEL" ] && [ -f "$STALE_WWW/download/$MAC_ARM" ] ||
   fail "the current archives are missing after publishing"
 pass "publish-site removes superseded archives and keeps other files"
 
